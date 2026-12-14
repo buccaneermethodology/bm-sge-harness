@@ -1,0 +1,11 @@
+{
+  "read_only": false,
+  "tracked_work": true,
+  "runtime_or_schema_change": true,
+  "multi_repository_change": false,
+  "acceptance_gate_change": false,
+  "persistent_state_change": false,
+  "external_release": false,
+  "independent_validation_required": true,
+  "delegated_topology_required": false
+}

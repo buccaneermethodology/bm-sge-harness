@@ -1,0 +1,11 @@
+{
+  "schema_version": "dashboard_governance_contract_v2",
+  "contract_role": "project",
+  "lifecycle_status": {"allowed": ["todo","doing","done","cancelled"],"active":"doing","terminal":["done","cancelled"]},
+  "forbidden_status_collapses": ["approved","reviewed","partial"],
+  "required_columns": {
+    "Big_Ideas.md": ["ID","Topic","Purpose","Status","Exit Criteria"],
+    "Sessions.md": ["ID","Track","Topic","Status","Deliverable","Exit Criteria","Next Step","Notes"],
+    "Decisions.md": ["ID","Topic","Status","Decision","Rationale"]
+  }
+}

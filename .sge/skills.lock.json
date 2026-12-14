@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "skills": {
+    "sge-governed-checkpoints": {
+      "repo": "buccaneermethodology/bm-sge-governance",
+      "tag": "v1.3.0",
+      "commit": "461fed5871374ffd3363ccaecdff6892cae2bb70",
+      "path": ".codex/skills/sge-governed-checkpoints",
+      "tree_sha256": "8e8669859df5e4c94fac0df4f4dadb6f7de5cb957fa3cff09987fb354d48f9d8",
+      "optional": false
+    },
+    "dashboard-governance": {
+      "repo": "buccaneermethodology/dashboard-governance-skill",
+      "tag": "v0.5.0",
+      "commit": "9df15bf8fd66643e50a5b59067e6fc2bfc7751d1",
+      "path": "skill/dashboard-governance",
+      "tree_sha256": "b75e95f8ffe5b305870a8ecc7b0403f591e6ea3886a6824159195c019ab6570c",
+      "optional": false
+    },
+    "contract-first-delivery": {
+      "repo": "buccaneermethodology/contract-first-delivery-skill",
+      "tag": "v2.1.0",
+      "commit": "2d2895864a4423cc9c0eef126cc0e2959d820881",
+      "path": ".codex/skills/contract-first-delivery",
+      "tree_sha256": "b7e3b63aaed94db7a645a1db6b9d1cb588ccdac0648bf3dd6134e3391dc9c4bc",
+      "optional": false
+    },
+    "doc-system-kb-builder": {
+      "repo": "buccaneermethodology/doc-system-kb-builder-skill",
+      "tag": "v1.1.0",
+      "commit": "c0e1ff00394e3171494e185280cd20fe6617b313",
+      "path": ".codex/skills/doc-system-kb-builder",
+      "tree_sha256": "9d8488f47760058aea2b7113127bbaaa0f0edfa350b5ba1912cd54f0e69860b5",
+      "optional": false
+    },
+    "pdi": {
+      "repo": "buccaneermethodology/pdi",
+      "tag": "v0.1.0",
+      "commit": "57d72a65084ec3b494856de9c8af5aac5652adf7",
+      "path": "skills/pdi",
+      "tree_sha256": "e1c8559ab47f99fd7ebdeb6a3093caadd1361a6b32bcaecf15a89e5da1b923eb",
+      "optional": true
+    },
+    "llm-artifact-evaluator": {
+      "repo": "buccaneermethodology/llm-artifact-evaluator-skill",
+      "tag": "v1.1.0",
+      "commit": "2037d1d7857bd139c4f0100c0a1d39dd4ae468c7",
+      "path": ".codex/skills/llm-artifact-evaluator",
+      "tree_sha256": "0a49df665b601e9ee630cd244c7442d0e2eacece1ac3e2c4c2a8b7aa3e0ec5b3",
+      "optional": true
+    }
+  }
+}

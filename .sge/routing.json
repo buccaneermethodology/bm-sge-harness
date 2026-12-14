@@ -1,0 +1,13 @@
+{
+  "consult": "read",
+  "copy": "light",
+  "repair": "standard",
+  "implementation": "standard",
+  "experiment": "standard",
+  "research": "standard",
+  "knowledge": "standard",
+  "evaluation": "standard",
+  "pdi": "standard",
+  "policy": "high",
+  "release": "external"
+}

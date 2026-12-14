@@ -1,0 +1,37 @@
+name: Governance
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Load the trusted base
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+      - name: Obtain candidate data and history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify base skills and candidate evidence
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BUILDER_KEYS: ${{ vars.SGE_BUILDERS }}
+          REVIEW_KEYS: ${{ vars.SGE_REVIEWERS }}
+        run: |
+          set -eu
+          export SGE_HOME="$RUNNER_TEMP/sge"
+          export SGE_BUILDERS="$RUNNER_TEMP/builders"
+          printf '%s\n' "$BUILDER_KEYS" > "$SGE_BUILDERS"
+          export SGE_REVIEWERS="$RUNNER_TEMP/allowed_signers"
+          printf '%s\n' "$REVIEW_KEYS" > "$SGE_REVIEWERS"
+          python3 -I -B trusted/.sge/sge.py setup
+          merge_base="$(git -C candidate merge-base "$BASE" HEAD)"
+          python3 -I -B trusted/.sge/sge.py --project candidate check --ci --base "$merge_base"

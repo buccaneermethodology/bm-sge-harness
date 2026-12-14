@@ -1,0 +1,292 @@
+"""离线安装契约。显式设置 BM_SGE_TEST_NETWORK=1 可另跑匿名公网测试。"""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / ".sge" / "tools"))
+import skills  # noqa: E402
+
+CORE = (
+    "sge-governed-checkpoints",
+    "dashboard-governance",
+    "contract-first-delivery",
+    "doc-system-kb-builder",
+)
+EXTRAS = ("pdi", "llm-artifact-evaluator")
+LOCK = ROOT / ".sge" / "skills.lock.json"
+
+
+def digest(value):
+    return hashlib.sha256(
+        json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
+    ).hexdigest()
+
+
+def files(pin):
+    return {
+        "SKILL.md": b"test",
+        "scripts/run.py": pin["commit"].encode(),
+        "scripts/stop_gate.py": b"",
+        "scripts/workflow_delivery.py": b"",
+    }
+
+
+def fake_lock(commit):
+    data = json.loads(LOCK.read_bytes())
+    for name, pin in data["skills"].items():
+        if name == CORE[0]:
+            pin.update(commit=commit, tag="v0.0." + commit[0])
+        manifest = [["scripts", "d"]]
+        for rel, raw in files(pin).items():
+            manifest.append([rel, "f", hashlib.sha256(raw).hexdigest()])
+        pin["tree_sha256"] = digest(sorted(manifest))
+    return data
+
+
+def archive(pin, *, comment=None, extra=None, kind=tarfile.REGTYPE, changed=False):
+    buf = io.BytesIO()
+    prefix = pin["repo"].split("/")[-1] + "-" + pin["commit"] + "/" + pin["path"] + "/"
+    with tarfile.open(
+        fileobj=buf, mode="w:gz", pax_headers={"comment": comment or pin["commit"]}
+    ) as tar:
+        for rel, raw in files(pin).items():
+            if changed and rel == "scripts/run.py":
+                raw = b"other"
+            info = tarfile.TarInfo(prefix + rel)
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+        if extra:
+            info = tarfile.TarInfo(prefix + extra if not extra.startswith("/") else extra)
+            info.type = kind
+            info.linkname = "../elsewhere"
+            tar.addfile(info)
+    return buf.getvalue()
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.home = self.base / "home"
+        self.root = self.base / "project"
+        self.lock = self.root / ".sge" / LOCK.name
+        self.lock.parent.mkdir(parents=True)
+        self.old = fake_lock("1" * 40)
+        self.new = fake_lock("2" * 40)
+        self.use(self.old)
+        for context in (
+            patch.dict(os.environ, SGE_HOME=str(self.home)),
+            patch.object(
+                skills,
+                "_TRUSTED_LOCKS",
+                skills._TRUSTED_LOCKS | {digest(self.old), digest(self.new)},
+            ),
+        ):
+            context.start()
+            self.addCleanup(context.stop)
+        download = patch.object(skills, "_download", side_effect=archive)
+        self.download = download.start()
+        self.addCleanup(download.stop)
+
+    def use(self, data):
+        self.lock.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_shipped_lock_and_tampering(self):
+        real = skills._read_lock(ROOT)
+        self.assertEqual(set(real), set(CORE + EXTRAS))
+        self.assertEqual(
+            [real[n]["tag"] for n in CORE + EXTRAS],
+            ["v1.3.0", "v0.5.0", "v2.1.0", "v1.1.0", "v0.1.0", "v1.1.0"],
+        )
+        for name in CORE:
+            data = json.loads(LOCK.read_bytes())
+            del data["skills"][name]
+            self.use(data)
+            with self.assertRaises(ValueError):
+                skills.resolve(self.root, install=True)
+        for field, bad in (
+            ("optional", True),
+            ("path", "../outside"),
+            ("tag", "v9.0.0"),
+            ("repo", "someone/other"),
+            ("commit", "f" * 40),
+            ("tree_sha256", "f" * 64),
+        ):
+            data = json.loads(LOCK.read_bytes())
+            data["skills"][CORE[0]][field] = bad
+            self.use(data)
+            with self.assertRaises(ValueError):
+                skills.resolve(self.root, install=True)
+        self.lock.write_text('{"version":1,' + LOCK.read_text()[1:], encoding="utf-8")
+        with self.assertRaises(ValueError):
+            skills.resolve(self.root, install=True)
+        self.download.assert_not_called()
+
+    def test_default_offline_and_extras(self):
+        for kwargs in (
+            {},
+            {"install": True, "offline": True},
+            {"install": True, "extras": ["other"]},
+        ):
+            with self.assertRaises(ValueError):
+                skills.resolve(self.root, **kwargs)
+        self.download.assert_not_called()
+        self.assertFalse(self.home.exists())
+        self.assertEqual(tuple(skills.resolve(self.root, install=True)), CORE)
+        with self.assertRaises(ValueError):
+            skills.resolve(self.root, offline=True, extras=["pdi"])
+        self.assertEqual(
+            tuple(skills.resolve(self.root, install=True, extras=EXTRAS)), CORE + EXTRAS
+        )
+        self.assertEqual(tuple(skills.resolve(self.root, extras="pdi")), CORE + ("pdi",))
+        self.assertEqual(self.download.call_count, 6)
+
+    def test_shared_cache_coexistence_and_rollback(self):
+        old = skills.resolve(self.root, install=True)
+        self.use(self.new)
+        new = skills.resolve(self.root, install=True)
+        self.assertNotEqual(new[CORE[0]], old[CORE[0]])
+        self.assertEqual(self.download.call_count, 5)
+        other = self.base / "other"
+        (other / ".sge").mkdir(parents=True)
+        (other / ".sge" / LOCK.name).write_bytes(self.lock.read_bytes())
+        self.use(self.old)
+        self.download.reset_mock()
+        self.assertEqual(skills.resolve(self.root, offline=True), old)
+        self.assertEqual(skills.resolve(other, install=True), new)
+        self.download.assert_not_called()
+
+    def test_pollution_is_not_repaired_in_place(self):
+        first = skills.resolve(self.root, install=True)[CORE[0]]
+        self.download.reset_mock()
+        script = first / "scripts" / "run.py"
+        original = script.read_bytes()
+        for action in ("edit", "remove", "execute", "link", "hard", "extra", "empty"):
+            with self.subTest(action=action):
+                extra = first / "extra"
+                if action == "edit":
+                    script.write_bytes(b"changed")
+                elif action == "remove":
+                    script.unlink()
+                elif action == "execute":
+                    script.chmod(0o700)
+                elif action == "link":
+                    script.unlink()
+                    script.symlink_to(first / "SKILL.md")
+                elif action == "hard":
+                    extra.hardlink_to(script)
+                elif action == "extra":
+                    extra.write_bytes(b"")
+                else:
+                    extra.mkdir()
+                with self.assertRaises(ValueError):
+                    skills.resolve(self.root, install=True)
+                if action == "edit":
+                    self.assertEqual(script.read_bytes(), b"changed")
+                if extra.exists():
+                    extra.rmdir() if extra.is_dir() else extra.unlink()
+                script.unlink(missing_ok=True)
+                script.write_bytes(original)
+        self.download.assert_not_called()
+
+    def test_links_and_unsafe_home(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        for path in (self.home, self.home / "skills"):
+            path.parent.mkdir(exist_ok=True)
+            path.symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                skills.resolve(self.root, install=True)
+            path.unlink()
+        for value in ("relative", str(self.home / ".." / "outside")):
+            with patch.dict(os.environ, SGE_HOME=value), self.assertRaises(ValueError):
+                skills.resolve(self.root, install=True)
+        self.lock.unlink()
+        self.lock.symlink_to(LOCK)
+        with self.assertRaises(ValueError):
+            skills.resolve(self.root, install=True)
+        self.download.assert_not_called()
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_bad_download_never_published(self):
+        for opts in (
+            {"extra": "../escape"},
+            {"extra": "/absolute"},
+            {"extra": "a\\b"},
+            {"extra": "SKILL.md"},
+            {"extra": "link", "kind": tarfile.SYMTYPE},
+            {"extra": "link", "kind": tarfile.LNKTYPE},
+            {"extra": "pipe", "kind": tarfile.FIFOTYPE},
+            {"changed": True},
+            {"comment": "0" * 40},
+        ):
+            with self.subTest(opts=opts):
+                self.download.side_effect = lambda pin: archive(pin, **opts)
+                with self.assertRaises(ValueError):
+                    skills.resolve(self.root, install=True)
+                self.assertFalse(list(self.home.rglob("SKILL.md")))
+                self.assertFalse(list(self.base.rglob("escape")))
+        self.download.side_effect = OSError("network")
+        with self.assertRaises(ValueError):
+            skills.resolve(self.root, install=True)
+        self.download.side_effect = archive
+        self.assertEqual(tuple(skills.resolve(self.root, install=True)), CORE)
+
+    def test_dependencies_only_for_called_scripts(self):
+        with patch.object(skills.importlib.metadata, "version", return_value="0") as version:
+            paths = skills.resolve(self.root, install=True)
+            self.assertTrue(skills.script_path(paths, CORE[0], "run.py").is_file())
+            self.assertTrue(skills.script_path(paths, CORE[1], "stop_gate.py").is_file())
+            version.assert_not_called()
+            for filename in ("stop_gate.py", "workflow_delivery.py"):
+                with self.assertRaisesRegex(ValueError, "jsonschema==4.26.0"):
+                    skills.script_path(paths, CORE[0], filename)
+            with self.assertRaises(ValueError):
+                skills.script_path(paths, CORE[0], "../run.py")
+
+
+@unittest.skipUnless(os.environ.get("BM_SGE_TEST_NETWORK") == "1", "仅在显式联网测试时下载")
+class PublicPackages(unittest.TestCase):
+    def test_download_and_reuse(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, SGE_HOME=str(Path(tmp).resolve())),
+        ):
+            paths = skills.resolve(ROOT, install=True, extras=EXTRAS)
+            self.assertEqual(set(paths), set(CORE + EXTRAS))
+            for name, script, arg in (
+                (CORE[0], "task_classifier.py", "--help"),
+                (CORE[1], "validate_dashboard.py", "--help"),
+                (
+                    CORE[2],
+                    "validate_contract_package.py",
+                    str(paths[CORE[2]] / "examples/minimal-contract"),
+                ),
+                (CORE[3], "check_kb_delta.py", "--help"),
+                (EXTRAS[1], "evaluate_artifacts.py", "--help"),
+            ):
+                entry = skills.script_path(paths, name, script)
+                subprocess.run(
+                    [sys.executable, "-E", "-s", "-B", str(entry), arg],
+                    cwd=tmp,
+                    capture_output=True,
+                    check=True,
+                    timeout=30,
+                )
+            with patch.object(skills, "_download", side_effect=AssertionError):
+                self.assertEqual(skills.resolve(ROOT, offline=True, extras=EXTRAS), paths)
+
+
+if __name__ == "__main__":
+    unittest.main()

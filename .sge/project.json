@@ -1,0 +1,13 @@
+{
+  "version": "0.1.0",
+  "protocol": "proportional",
+  "high_risk_paths": ["**/payments/**", "**/auth/**", "**/migrations/**", "**/permissions/**"],
+  "knowledge_required_paths": ["**/openapi.*", "**/contracts/**"],
+  "product_paths": [
+    "**/*.py", "**/*.java", "**/*.kt", "**/*.scala", "**/*.groovy", "**/*.go",
+    "**/*.rs", "**/*.c", "**/*.cpp", "**/*.h", "**/*.hpp", "**/*.cs", "**/*.swift",
+    "**/*.rb", "**/*.php", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.ts", "**/*.tsx",
+    "**/*.vue", "**/*.svelte", "**/*.css", "**/*.sh", "**/*.sql", "**/openapi.*"
+  ],
+  "optional_skills": []
+}
