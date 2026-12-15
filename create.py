@@ -230,7 +230,166 @@ def copy_file(src, dst):
     dst.chmod(0o755 if src.stat().st_mode & 0o111 else 0o644)
 
 
-def create(name, visibility):
+SSH_OPTIONS = [
+    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+    "-o", "UpdateHostKeys=no", "-o", "ConnectTimeout=10",
+]
+
+
+def command(root, env, *args, timeout=30):
+    try:
+        return subprocess.run(
+            args, cwd=root, env=env, capture_output=True, stdin=subprocess.DEVNULL,
+            timeout=timeout, check=True,
+        ).stdout.decode("utf-8").strip()
+    except subprocess.CalledProcessError as exc:
+        # Do not include response bodies, headers or credentials in exceptions.
+        reason = "请检查 gh auth status、网络和权限"
+        if b"already exists" in exc.stderr:
+            reason = "同名仓库已存在 / repository already exists"
+        elif b"without `workflow` scope" in exc.stderr:
+            # Preserve the rejection line without echoing arbitrary remote output.
+            rejected = re.search(
+                rb"(?m)^ ! \[remote rejected\] (?:HEAD|main) -> main "
+                rb"\(refusing to allow an OAuth App to create or update workflow "
+                rb"`\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml` without `workflow` scope\)$",
+                exc.stderr.replace(b"\r\n", b"\n"),
+            )
+            reason = (rejected[0].decode() + "\n" if rejected else "") + (
+                "GitHub 拒绝上传工作流。先用 git remote get-url origin 核对地址，在 GitHub 核对可见性。"
+                "若同意扩展 CLI 账号授权，运行 gh auth refresh -h github.com -s workflow。"
+                "仅在确认目标是本次新建的空仓且凭据就绪后运行 git push -u origin main。"
+            )
+        raise ValueError(f"{args[0]} {args[1]} 失败 ({exc.returncode})，{reason}") from exc
+    except FileNotFoundError as exc:
+        raise ValueError(f"找不到 {args[0]}，请先安装或改选本地") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"{args[0]} {args[1]} 超时") from exc
+
+
+def preflight(root, env, visibility, ssh=False):
+    reply = command(root, env, "gh", "api", "--include", "user")
+    headers, _, body = reply.replace("\r\n", "\n").partition("\n\n")
+    login = json.loads(body)["login"]
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", login), "无法确认 GitHub 账号")
+    values = re.findall(r"(?im)^x-oauth-scopes:[ \t]*(.*)$", headers)
+    require(
+        len(values) == 1 and re.fullmatch(r"[a-z0-9_:]+(?:, *[a-z0-9_:]+)*", values[0]),
+        "无法确认 GitHub 凭据权限（部分令牌不提供权限列表）。请核对 gh auth status 或只建本地",
+    )
+    scopes = {s.strip() for s in values[0].split(",")}
+    require(
+        "repo" in scopes or (visibility == "public" and "public_repo" in scopes),
+        "创建私有仓库需要 repo 权限" if visibility == "private" else "创建公开仓库需要 public_repo 或 repo 权限",
+    )
+    protocol = "ssh" if ssh else command(
+        root, env, "gh", "config", "get", "git_protocol", "--host", "github.com"
+    )
+    require(protocol in ("https", "ssh"), "无法确认 GitHub Git 协议")
+    if protocol == "https":
+        require(
+            "workflow" in scopes,
+            "HTTPS 缺少 workflow 权限。可显式选择 --ssh，或同意扩大账号授权后运行 "
+            "gh auth refresh -h github.com -s workflow 再试。环境令牌需单独核查",
+        )
+    else:
+        probe = subprocess.run(
+            ["ssh", *SSH_OPTIONS, "-T", "git@github.com"], cwd=root, env=env,
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
+        )
+        # GitHub authenticates the key but rejects shell access with status 1.
+        greeting = f"Hi {login}! You've successfully authenticated, but GitHub does not provide shell access."
+        require(
+            probe.returncode == 1 and greeting.encode() in (probe.stderr + probe.stdout).splitlines(),
+            f"无法确认已有 SSH 密钥属于 GitHub 账号 {login}，请检查主机信任和账号",
+        )
+    return login, protocol
+
+
+def choose_remote(root, env, visibility, ssh, interactive):
+    while True:
+        try:
+            return preflight(root, env, visibility, ssh)
+        except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+            message = f"GitHub 预检未通过，未建仓 / Preflight failed: {exc}"
+            if not interactive:
+                raise ValueError(message) from exc
+            print(message, file=sys.stderr)
+            choice = input("1 只建本地 Local / 2 使用 SSH 复查 / 回车退出 Cancel: ").strip()
+            if choice == "1":
+                return None
+            require(choice == "2", "已停止，未建仓")
+            ssh = True
+
+
+def repository(root, env, slug, visibility):
+    data = json.loads(command(
+        root, env, "gh", "repo", "view", slug, "--json",
+        "nameWithOwner,id,visibility,isEmpty,viewerPermission",
+    ))
+    require(
+        data["nameWithOwner"] == slug and data["visibility"] == visibility.upper()
+        and isinstance(data["id"], str) and data["id"]
+        and data["viewerPermission"] in {"ADMIN", "MAINTAIN", "WRITE"},
+        "仓库身份、可见性或写权限不符",
+    )
+    return data
+
+
+def publish_project(target, env, remote, visibility, initial):
+    login, protocol = remote
+    slug = f"{login}/{target.name}"
+    page = f"https://github.com/{slug}"
+    url = f"git@github.com:{slug}.git" if protocol == "ssh" else page + ".git"
+    if protocol == "ssh":
+        env["GIT_SSH_COMMAND"] = " ".join(["ssh", *SSH_OPTIONS])
+    else:
+        env.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="credential.https://github.com.helper",
+            GIT_CONFIG_VALUE_0="!gh auth git-credential",
+        )
+
+    def remote_git(*args):
+        return command(target, env, "git", *args, timeout=120)
+
+    state = "预检变化，未创建远端"
+    try:
+        require(preflight(target, env, visibility, protocol == "ssh") == remote, "账号或协议变化")
+        require(remote_git("rev-parse", "refs/heads/main") == initial, "本地首次提交已变化")
+        state = "未确认本次建仓，请先检查 GitHub，勿向已有同名仓库推送"
+        command(target, env, "gh", "repo", "create", slug, "--" + visibility)
+        state = "仓库已创建，未推送。请核查目标、可见性和空仓状态"
+        created = repository(target, env, slug, visibility)
+        require(created["isEmpty"] is True, "目标不是空仓")
+        remote_git("remote", "add", "origin", url)
+        for args in ((), ("--push",)):
+            require(remote_git("remote", "get-url", *args, "--all", "origin") == url,
+                    "origin 目标不符")
+        require(not remote_git("ls-remote", "--refs", "origin"), "远端已有引用")
+        require(remote_git("rev-parse", "refs/heads/main") == initial, "本地提交变化")
+        state = "已建仓，推送结果未确认。请核查远端 main，勿重新建仓"
+        remote_git("push", "-u", "origin", "main:refs/heads/main")
+        state = "推送命令成功，远端未确认。请核查 main，勿重建或强推"
+        verify_remote(target, env, slug, visibility, created["id"], initial)
+    except (ValueError, KeyError, OSError, TypeError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(
+            f"{state}。{exc}\n{page}\n本地项目已保留在 {target}，首次提交 {initial}"
+        ) from exc
+    print(f"远端已确认 / Verified: {page} ({visibility}) main {initial}")
+
+
+def verify_remote(root, env, slug, visibility, repo_id, initial):
+    current = repository(root, env, slug, visibility)
+    require(current["id"] == repo_id and current["isEmpty"] is False, "远端仓库身份变化或仍为空")
+    expected = (f"https://github.com/{slug}.git", f"git@github.com:{slug}.git")
+    origin = command(root, env, "git", "remote", "get-url", "--all", "origin")
+    require(origin in expected, "回读目标与已建仓库不符")
+    ref = command(root, env, "git", "ls-remote", "--exit-code", origin, "refs/heads/main")
+    require(ref == f"{initial}\trefs/heads/main", "远端 main 与本地首次提交不一致")
+
+
+def create(name, visibility, ssh=False, interactive=False):
     require(
         re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", name)
         and not name.lower().endswith((".git", "."))
@@ -244,6 +403,10 @@ def create(name, visibility):
         "请把模板移到其他仓库之外再运行",
     )
     names = files(ROOT, source=True)
+    env = environment()
+    remote = choose_remote(ROOT, env, visibility, ssh, interactive) if visibility else None
+    if remote:
+        print(f"GitHub 预检通过 / Preflight: {remote[0]}/{name} ({visibility}, {remote[1]})")
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".sge-create-") as temp:
         stage = Path(temp).resolve()
         for n in names:
@@ -282,6 +445,7 @@ def create(name, visibility):
             == names,
             "提交文件与模板清单不符",
         )
+        initial = git(stage, "rev-parse", "HEAD").decode().strip()
         # mkdir 独占目标，避免 POSIX rename 替换同时出现的空目录。
         target.mkdir(mode=0o700)
         for src in sorted(stage.rglob("*")):
@@ -294,32 +458,9 @@ def create(name, visibility):
                 copy_file(src, dst)
     print(f"已创建本地项目 {target}", flush=True)
     print("  ".join(f"{k} {v}" for k, v in sorted(versions.items())))
-    if visibility:
-        # 单次 create，由 GitHub 判定重名。失败后绝不另行添加远端或尝试 push。
-        env = environment()
-        env.update(
-            GIT_CONFIG_COUNT="1",
-            GIT_CONFIG_KEY_0="credential.https://github.com.helper",
-            GIT_CONFIG_VALUE_0="!gh auth git-credential",
-        )
-        try:
-            subprocess.run(
-                [
-                    "gh",
-                    "repo",
-                    "create",
-                    name,
-                    "--" + visibility,
-                    "--source=.",
-                    "--remote=origin",
-                    "--push",
-                ],
-                cwd=target,
-                env=env,
-                check=True,
-            )
-        except (OSError, subprocess.CalledProcessError) as exc:
-            raise ValueError(f"GitHub 操作失败，本地项目已保留在 {target}，请检查远端状态") from exc
+    if remote:
+        print("正在复查身份、创建 GitHub 仓库并核对首次推送…", flush=True)
+        publish_project(target, env, remote, visibility, initial)
 
 
 def main():
@@ -330,7 +471,11 @@ def main():
         group.add_argument(
             "--" + option, action="store_const", dest="visibility", const=option, help=help_text
         )
+    app.add_argument("--ssh", action="store_true", help="本次推送使用已配置的同账号 SSH")
     args = app.parse_args()
+    interactive = args.name is None
+    if args.ssh and not args.visibility:
+        app.error("--ssh 需配合 --private 或 --public")
     if args.name is None:
         if args.visibility:
             app.error("指定远端时请同时填写项目名")
@@ -347,7 +492,7 @@ def main():
         }
         require(choice in modes, "请选择 1、2 或 3")
         args.visibility = modes[choice]
-    create(args.name, args.visibility)
+    create(args.name, args.visibility, args.ssh, interactive)
 
 
 if __name__ == "__main__":

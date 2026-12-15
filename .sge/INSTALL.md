@@ -1,4 +1,4 @@
-# v0.2.0 预览版 · 项目技能使用指南
+# v0.2.1 预览版 · 项目技能使用指南
 
 ## 选一种起点
 
@@ -10,7 +10,19 @@
 | 沿用随包版本 | 克隆 GitHub **Use this template** 创建的仓库，或直接用完整 ZIP | 随包四项官方快照，开箱可用，无需安装。ZIP 尚无 Git 仓时，在其他仓库之外运行 `python3 .sge/sge.py setup --offline` 初始化 |
 | 接入已有项目 | 用独立、干净的模板预览 `python3 .sge/sge.py adopt --target ../product --dry-run` | 审阅模板差异、项目定制和冲突后再应用 |
 
-创建器默认在模板旁新建本地 Git 仓并建立初始提交，不覆盖同名目录。示例成功后用 `cd ../my-app` 进入项目。已获授权且 `gh auth status` 显示正确账号时，可用 `python3 create.py NAME --private` 或 `python3 create.py NAME --public` 建 GitHub 仓库，二选一。公开前检查发布范围和敏感信息。远端操作失败时保留本地项目，先核对远端实际状态。
+创建器默认只建本地，无需 `gh`，仍需联网取四项技能。新项目在模板旁，不覆盖同名目录。成功后用 `cd ../my-app` 进入项目。流程图与恢复步骤见[中文说明](../README.zh-CN.md)或 [English guide](../README.md)。
+
+### 同时创建 GitHub 仓库
+
+交互选择私有或公开，或运行 `python3 create.py NAME --private` 或 `python3 create.py NAME --public`。公开前先检查敏感信息。取技能、建项目前会检查 `gh` 在 GitHub.com 的登录账号、建仓权限和 Git 协议。
+
+- 私有需 `repo`，公开也接受 `public_repo`。权限范围不明时停止，部分细粒度令牌也会如此。
+- 默认沿用 `gh` 的 `git_protocol`。HTTPS 另需 `workflow`。可加 `--ssh` 使用已有的可信 SSH，须核实为同一账号，建仓 API 权限仍不可少。
+- 交互预检失败可选 `1` 只建本地、选 `2` 改用 SSH 复查，或回车退出。非交互预检失败返回非零，尚未创建项目。
+
+通过后取四项技能、建立本地初始提交。建仓前再核对账号，只建仓一次。确认所有者、仓库名、可见性和空仓状态后才推送。再次核实仓库身份，确认远端 `main` 完整 SHA 与本地首次提交一致，才报告成功。
+
+失败不会自动重试写入、删除项目或扩权。已有本地提交就保留。建仓结果不明或同名时先确认仓库归属，推送失败先查远端是否收到提交，回读不明时只核对、不重推。不要直接重建。
 
 进入产品根目录运行 `python3 .sge/sge.py doctor --offline`。检查 `ready`、`git_root` 和技能清单。自检不授予外部权限。若 `review_tools` 为假，按[复核说明](REVIEW.md)配置受信身份后才能关闭受治理任务。
 

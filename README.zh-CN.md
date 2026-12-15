@@ -1,35 +1,92 @@
-# BM-SGE-Harness · v0.2.0 预览版
+# BM-SGE-Harness · v0.2.1 预览版
 
 把开发约定、任务记录和四项治理技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
 
 [English](README.md) · [协作分工](kb/docs/strategy/Strategy_Human_AI_Development.md) · [如何验收](kb/docs/strategy/Strategy_Capability_Delivery.md) · [任务登记](Dashboard/Sessions.md)
 
-[下载完整 ZIP](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.0/bm-sge-harness-v0.2.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[下载完整 ZIP](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.1/bm-sge-harness-v0.2.1.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
 **想要建仓当天的最新正式版**，下载并解压，检查文件后在 macOS 双击 `Create.command`，在 Windows 双击 `Create.cmd`。按提示输入项目名并选择本地、私有或公开。需要 Git、Python 3.10 以上版本及网络，创建 GitHub 仓库还需要已登录的 GitHub CLI。系统不允许双击时可使用下方终端入口。
 
 **想直接在 GitHub 上开始**，点击上方模板链接。四项技能已经随仓附带，版本取自模板的最近一次更新。
 
+## macOS 下载后打不开？
+
+如果双击 `Create.command` 提示“Apple 无法验证”，请先确认 ZIP 来自上方官方发布页，核对下载文件的 SHA-256 并检查脚本。来源不明、文件损坏或系统提示恶意软件时请停止。确认可信后，以下两种方法任选一种。
+
+- **继续双击打开。** 关闭提示，进入“系统设置 → 隐私与安全性”，在“安全性”中找到刚被拦截的 `Create.command`，点“仍要打开”并确认。找不到按钮时，重新双击一次后立即查看。[Apple 操作说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)
+- **用终端启动。** 如果把完整发布包解压到了“下载”目录，打开“终端”，复制这一行并按回车。它会询问项目名和可见性，直接回车默认只建本地项目。
+
+```sh
+cd "$HOME/Downloads/bm-sge-harness" && /bin/sh ./Create.command
+```
+
+目录名不同（如 `bm-sge-harness-main`）时，替换命令中的目录名。新项目会出现在模板旁边。如需放在其他位置，先移动整个模板。无需关闭系统安全保护。如果已经看到“已创建本地项目”，请跳过创建步骤，推送问题见下文。
+
 ## 第一次建项目
 
-准备 Python 3.10 或更高版本和 Git。下载可信的模板 ZIP，解压到独立目录，打开终端进入含 `create.py` 的目录。检查脚本后任选一种方式运行。
+准备 Git、Python 3.10 或更高版本和网络。进入解压后的模板目录，把 `my-app` 换成新项目名，**只选一条**。公开仓库的内容对所有人可见。
 
 ```sh
-python3 create.py my-app
+python3 create.py                      # 交互选择
+python3 create.py my-app               # 默认只建本地
+python3 create.py my-app --private     # 私有
+python3 create.py my-app --public      # 公开
 ```
 
-把 `my-app` 换成新项目名。默认在模板旁新建本地 Git 仓并建立初始提交，已有同名目录不会被覆盖。成功后用 `cd ../my-app` 进入项目。也可运行 **`python3 create.py`**，按提示输入名称、选择本地或 GitHub。
-
-即使只建本地项目，创建器也需要联网。它当场查询四个官方源在 GitHub 标为 latest 的正式发布，核对兼容性，锁定提交和文件摘要。查询、下载或核验失败就停止，不会悄悄换用旧版。
-
-需要远端时，先确认有建仓和上传权限，检查 GitHub CLI 的 `gh auth status`。以下两种方式只选一种，`--public` 会让仓库内容公开。
-
-```sh
-python3 create.py my-app --private
-python3 create.py my-app --public
+```mermaid
+flowchart TD
+    A{建在哪里？} -->|仅本地| C[获取并核验四项技能]
+    A -->|私有或公开| B{账号、权限、协议通过？}
+    B -->|通过| C
+    B -->|未通过| X[尚未创建，见下方选项]
+    C -->|成功| D[建立本地初始提交]
+    C -->|失败| Z[停止，检查提示]
+    D -->|仅本地| L[本地完成]
+    D -->|需要远端| E{账号、协议仍一致？}
+    E -->|是| F[建仓一次]
+    F -->|已创建| G{所有者、仓库名、可见性、空仓均正确？}
+    G -->|是| H[推送 main 一次]
+    H -->|命令成功| I{仓库和完整提交号匹配？}
+    I -->|是| J[上传确认成功]
+    E -->|否| K[保留本地，按阶段核查]
+    F -->|失败或不明| K
+    G -->|否或不明| K
+    H -->|报错| K
+    I -->|否或不明| K
 ```
+
+**仅本地**无需 GitHub CLI（`gh`），仍要联网取四项技能的最新正式版，核验兼容性并锁定提交和摘要。失败就停止，不降级。项目建在模板旁，不覆盖同名目录。成功后运行 `cd ../my-app`。
+
+**选 GitHub** 时，交互和命令行都会在取技能、建项目前检查 `gh` 在 GitHub.com 的登录账号、权限和 Git 协议。用 `gh auth status` 查看账号。私有仓需要 `repo`，公开仓也可用 `public_repo`。权限范围无法确认时会停止，某些细粒度令牌也会遇到这种情况。
+
+- 默认沿用 `gh` 的 `git_protocol`。HTTPS 上传工作流还需 `workflow`。
+- 已配置可信 SSH 时，可用 `python3 create.py my-app --private --ssh`（公开用 `--public`）。必须核实 SSH 登录的是同一账号，仍需上述建仓 API 权限。
+- **交互预检失败**时，按 `1` 只建本地，按 `2` 改用 SSH 重新检查，直接回车退出。非交互命令预检失败以非零状态退出，项目尚未创建。预检通过也可能被 GitHub 拒绝。
 
 **想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式固定使用随附的四项官方快照，不用运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
+
+## 创建或上传中断怎么办？
+
+创建器不会自动重试写入、删除项目或扩大授权。先看停在哪一步。
+
+| 停在这里 | 接下来怎么做 |
+| --- | --- |
+| 预检未通过，已退出 | 尚未建项目。修正登录、权限或协议后再运行，或只建本地。 |
+| 本地已建，复查未通过 | 远端尚未创建。保留本地提交，检查账号和协议，不要重跑创建器。 |
+| 已有本地提交，建仓结果不明或同名 | 保留本地项目。到 GitHub 查所有者、仓库名、可见性和提交记录。远端可能已建好，也可能是旧仓库。不要重建或向同名仓库推送。 |
+| 推送报错 | 先按下方方法查提交。只有确认目标是本次新建的空仓，且地址、可见性和凭据都正确，才考虑手动推送。 |
+| 推送后无法确认结果 | 可能已经上传。稍后只读核对仓库和提交号。若不同或查不到，先停下，不要重推。 |
+
+**怎样核对 main？** 在新项目运行 `git remote get-url origin` 和 `git remote get-url --push origin` 核对读写地址，缺失或不符就停下。用 `git rev-parse main` 查看本地完整提交号（SHA）。在 GitHub 打开预期所有者名下的仓库，确认可见性，选 `main`，点击最新提交的短编号，在提交页复制完整 SHA。仓库正确且远端与本地首次提交的完整 SHA 一致，才算上传成功。若本地已有新提交，请对照创建器报错时打印的首次提交号。
+
+**HTTPS 缺少 `workflow`**（如旧版提示 ``without `workflow` scope``）时，如果使用 GitHub CLI OAuth 且同意增加工作流写入权限，可手动运行以下命令并在浏览器确认。授权会影响该凭据能访问的其他仓库。只建本地无需授权。
+
+```sh
+gh auth refresh -h github.com -s workflow
+```
+
+环境令牌或其他凭据管理器需单独核查。不要分享令牌。**仅在推送失败且满足表中空仓条件时**，确认 Git 使用已更新的凭据，检查 `git log -1 main` 是原始提交，再在新项目中运行 `git push -u origin main`，随后核对完整 SHA。保留工作流，不要强推。
 
 ## 在新项目里开始工作
 

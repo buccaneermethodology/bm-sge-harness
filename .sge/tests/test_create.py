@@ -40,6 +40,70 @@ print(json.dumps(dict(ready=True, register=True, skills=skills,
 """
 
 
+GH = r"""
+echo "gh $*" >> "$HOME/gh.log"
+case "$1 $2" in
+    "api --include")
+        [ "$FAIL" = login ] && exit 1
+        echo 'HTTP/2 200 OK'
+        [ "$FAIL" = unknown ] || echo "X-Oauth-Scopes: ${SCOPES-repo, workflow}"
+        echo
+        if [ "$FAIL" = switch ] && [ -d .git ]; then
+            echo '{"login":"Other"}'
+        else
+            echo '{"login":"Test"}'
+        fi ;;
+    "config get") echo "${PROTOCOL-https}" ;;
+    "repo create")
+        [ "$FAIL" != create ] || { echo 'repository already exists' >&2; exit 1; }
+        echo "https://github.com/$3" ;;
+    "repo view")
+        vis=PUBLIC; empty=true; id=R_test; name=$3
+        [ "$PRIVATE" = yes ] && vis=PRIVATE
+        [ "$FAIL" = visibility ] && vis=PUBLIC
+        [ "$FAIL" = owner ] && name="Other/demo"
+        [ "$FAIL" = nonempty ] && empty=false
+        if [ -f "$HOME/pushed" ]; then
+            empty=false
+            [ "$FAIL" = replaced ] && id=R_other
+            [ "$FAIL" = read ] && exit 1
+        fi
+        echo "{\"nameWithOwner\":\"$name\",\"id\":\"$id\",\"isEmpty\":$empty,\"visibility\":\"$vis\",\"viewerPermission\":\"ADMIN\"}" ;;
+    *) exit 73 ;;
+esac
+"""
+
+SSH = r"""
+echo "ssh $*" >> "$HOME/gh.log"
+[ "$FAIL" = host ] && exit 255
+echo "Hi ${SSH_USER-Test}! You've successfully authenticated, but GitHub does not provide shell access." >&2
+exit 1
+"""
+
+GIT = r"""
+case " $* " in
+    *" push "*)
+        echo "git $*" >> "$HOME/gh.log"
+        if [ -n "$ERROR" ]; then echo "$ERROR" >&2; exit 1; fi
+        : > "$HOME/pushed" ;;
+    *" ls-remote "*)
+        echo "git $*" >> "$HOME/gh.log"
+        [ -f "$HOME/pushed" ] || exit 0
+        sha=$("$REAL_GIT" rev-parse HEAD)
+        case "$FAIL" in
+            missing) exit 2 ;;
+            wrong) sha=1111111111111111111111111111111111111111 ;;
+            prefix) sha=$("$REAL_GIT" rev-parse --short HEAD) ;;
+        esac
+        printf '%s\trefs/heads/main\n' "$sha" ;;
+    *" remote get-url "*)
+        if [ "$FAIL" = origin ]; then echo "https://example.invalid/demo.git"; exit 0; fi
+        exec "$REAL_GIT" "$@" ;;
+    *) exec "$REAL_GIT" "$@" ;;
+esac
+"""
+
+
 class CreatorTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="测试 parent ")
@@ -74,12 +138,13 @@ class CreatorTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GH_"))}
         self.env.update(HOME=str(self.base), GIT_CONFIG_NOSYSTEM="1")
         if os.name == "posix":
-            # 只提供测试替身和 git，即使替身意外缺失也找不到真实 gh。
-            (self.base / "git").symlink_to(shutil.which("git"))
+            # 真实本地 Git。所有会接触网络的子命令都在替身内终止。
+            self.env["REAL_GIT"] = shutil.which("git")
             self.env["PATH"] = str(self.base)
-            stub = self.base / "gh"
-            stub.write_text('#!/bin/sh\necho "$PWD|$*" >> "$HOME/gh.log"\nexit "${FAIL:-0}"\n')
-            stub.chmod(0o755)
+            for command, script in (("gh", GH), ("ssh", SSH), ("git", GIT)):
+                stub = self.base / command
+                stub.write_text("#!/bin/sh\n" + script)
+                stub.chmod(0o755)
 
     def cli(self, *args, ok=False, answer="", **env):
         result = subprocess.run(
@@ -228,16 +293,90 @@ class CreatorTests(unittest.TestCase):
             self.cli("demo")
         self.assertFalse(self.dst.exists() or self.log.exists())
 
-    @unittest.skipUnless(os.name == "posix", "POSIX gh stub")
-    def test_explicit_remote_and_collision_preserves_local(self):
-        self.cli("demo", "--private", FAIL="1")
-        self.assertEqual(self.git(self.dst, "rev-list", "--count", "HEAD"), "1")
+    def calls(self, prefix):
+        return [s for s in self.log.read_text().splitlines() if s.startswith(prefix)]
+
+    @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
+    def test_preflight_stops_before_creation(self):
+        for i, (args, env) in enumerate([
+            ([], {"SCOPES": "repo"}),
+            ([], {"SCOPES": ""}),
+            ([], {"FAIL": "unknown"}),
+            ([], {"FAIL": "login"}),
+            ([], {"SCOPES": "repo, workflow unknown"}),
+            (["--ssh"], {"SCOPES": "gist"}),
+            (["--ssh"], {"SSH_USER": "Other"}),
+            (["--ssh"], {"FAIL": "host"}),
+        ]):
+            name = f"demo{i}"
+            result = self.cli(name, "--public", *args, **env)
+            self.assertFalse((self.base / name).exists())
+            self.assertNotIn("正在查询四项", result.stdout)
+            if i == 0:
+                self.assertIn("workflow", result.stderr)
+        self.cli("demo", "--private", SCOPES="public_repo, workflow")
+        self.cli("demo", "--ssh")
+        self.assertFalse(self.dst.exists())
+        self.assertFalse(self.calls("gh repo") or self.calls("git "))
+        self.cli(answer="demo\n3\n1\n", SCOPES="repo", ok=True)
         self.assertFalse(self.git(self.dst, "remote"))
-        self.cli(ok=True, answer="second\n3\n")
-        self.assertEqual(
-            self.log.read_text().splitlines(),
-            [
-                f"{self.dst}|repo create demo --private --source=. --remote=origin --push",
-                f"{self.base / 'second'}|repo create second --public --source=. --remote=origin --push",
-            ],
+        self.assertFalse(self.calls("gh repo"))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
+    def test_verified_remote_protocols(self):
+        for name, args, env, protocol in [
+            ("public", ["public", "--public"], {"SCOPES": "public_repo, workflow"}, "https://"),
+            ("hidden", ["hidden", "--private"], {"PRIVATE": "yes"}, "https://"),
+            ("typed", ["typed", "--public", "--ssh"], {"SCOPES": "repo"}, "git@"),
+            ("configured", ["configured", "--public"], {"PROTOCOL": "ssh"}, "git@"),
+            ("choice", [], {"answer": "choice\n3\n2\n", "SCOPES": "repo"}, "git@"),
+        ]:
+            (self.base / "pushed").unlink(missing_ok=True)
+            result = self.cli(*args, ok=True, **env)
+            root = self.base / name
+            self.assertIn(self.git(root, "rev-parse", "HEAD"), result.stdout)
+            self.assertIn(f"https://github.com/Test/{name}", result.stdout)
+            self.assertTrue(self.git(root, "remote", "get-url", "origin").startswith(protocol))
+        self.assertEqual(len(self.calls("gh repo create")), 5)
+        self.assertEqual(len(self.calls("git push")), 5)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
+    def test_stop_before_unsafe_push(self):
+        for failure in ("create", "owner", "visibility", "nonempty", "origin", "switch"):
+            result = self.cli(failure, "--private", PRIVATE="yes", FAIL=failure)
+            self.assertEqual(self.git(self.base / failure, "rev-list", "--count", "HEAD"), "1")
+            if failure == "create":
+                self.assertFalse(self.git(self.base / failure, "remote"))
+                self.assertNotIn("git push", result.stderr)
+                self.assertNotIn("gh auth refresh", result.stderr)
+                self.assertIn("repository already exists", result.stderr)
+        self.assertEqual(len(self.calls("gh repo create")), 5)
+        self.assertFalse(self.calls("git push"))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
+    def test_unverified_main_is_not_success(self):
+        for failure in ("missing", "wrong", "prefix", "read", "replaced"):
+            (self.base / "pushed").unlink(missing_ok=True)
+            result = self.cli(failure, "--public", FAIL=failure)
+            self.assertNotIn("远端已确认", result.stdout)
+            self.assertIn("未确认", result.stderr)
+            self.assertIn(str(self.base / failure), result.stderr)
+        self.assertEqual(len(self.calls("git push")), 5)
+        self.assertEqual(len(self.calls("gh repo create")), 5)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX gh stub")
+    def test_workflow_rejection_keeps_project_and_explains_recovery(self):
+        rejection = (
+            " ! [remote rejected] HEAD -> main (refusing to allow an OAuth App to "
+            "create or update workflow `.github/workflows/sge-check.yml` without "
+            "`workflow` scope)"
         )
+        result = self.cli(answer="demo\n3\n", FAIL="1", ERROR=rejection)
+        self.assertIn(rejection, result.stderr)
+        self.assertIn("gh auth refresh -h github.com -s workflow", result.stderr)
+        self.assertIn("git remote get-url origin", result.stderr)
+        self.assertIn("git push -u origin main", result.stderr)
+        self.assertIn(str(self.dst), result.stderr)
+        self.assertEqual(self.git(self.dst, "rev-list", "--count", "HEAD"), "1")
+        self.assertEqual(len(self.calls("gh repo create")), 1)
+        self.assertEqual(len(self.calls("git push")), 1)
