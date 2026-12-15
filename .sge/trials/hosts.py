@@ -98,7 +98,7 @@ def command(host, child, readonly=True, pilot=False, release=False):
         "sandbox_workspace_write.exclude_slash_tmp=true",
     ):
         args.extend(["-c", value])
-    for key in ("PATH", "SGE_HOME", "HOME"):
+    for key in ("PATH", "HOME"):
         if key in child:
             args.extend(
                 [
@@ -119,7 +119,7 @@ def command(host, child, readonly=True, pilot=False, release=False):
     return args + ["-"]
 
 
-def launch(host, cwd, prompt, timeout, readonly=True, pilot=False, release=False, governed=False):
+def launch(host, cwd, prompt, timeout, readonly=True, pilot=False, release=False):
     # 服务凭据由 CLI 自己读取。绝不把令牌拼入 argv、提示词或工具子命令。
     env = {
         k: v
@@ -142,8 +142,6 @@ def launch(host, cwd, prompt, timeout, readonly=True, pilot=False, release=False
             "SSL_CERT_FILE",
         }
     }
-    if governed:
-        env["SGE_HOME"] = os.environ["SGE_HOME"]
     home = cwd.parent / "user"
     home.mkdir(mode=0o700)
     (home / "python3").symlink_to(sys.executable)

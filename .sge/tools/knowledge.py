@@ -230,7 +230,9 @@ def _request(root, request):
 def verify_delta(root: Path, skill: Path, request: Path) -> dict:
     """对接 KB Builder v1。仅返回核验通过的结果，核验受阻时抛出 ValueError。"""
     root, skill = Path(root).resolve(), Path(skill).resolve()
-    _require(not skill.is_relative_to(root), "请提供项目外的受信技能")
+    if skill.is_relative_to(root):
+        _require(skill == root / ".sge/skills/doc-system-kb-builder", "项目内知识技能路径无效")
+        # _checker below independently pins the checker and all four contract files.
     path, raw, data, paths = _request(root, request)
     checker = _checker(skill)
     hashes = {role: _digest(p.read_bytes()) for role, p in paths.items()}

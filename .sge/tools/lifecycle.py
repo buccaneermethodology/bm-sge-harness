@@ -171,15 +171,26 @@ def record_for(project, sid, row):
     return dest, rec
 
 
-def active(project, source, skills, config, args):
-    lines, rows, _ = board.read(project, skills, source)
+def active(project, source, skills, config, args, identities):
+    lines, rows, _ = board.read(project, skills, source, defer_validation=bool(args.global_skill))
     ids = [i for i, (_, r) in rows.items() if r[3] == "doing"]
     if not args.id and len(ids) != 1:
+        require(not args.global_skill, "global_skill_requires_single_task")
         return {"open_tasks": ids, "next": "select --id or start"}
     sid = args.id or ids[0]
     require(sid in rows, "unknown_task")
     row = rows[sid][1]
     dest, record = record_for(project, sid, row)
+    # A checkout must never be able to opt itself into using the developer's global scripts.
+    recorded = record["route"].get("skill_sources", {})
+    requested = {k for k, v in recorded.items() if v["source"] == "global"}
+    require(
+        requested == set(args.global_skill),
+        "task_skill_selection_mismatch: " + ", ".join(sorted(requested)),
+    )
+    if requested:
+        require(all(identities.get(k) == recorded[k] for k in requested), "global_skill_drift")
+        board.validate(project, skills, source)
     if args.command == "resume":
         return dict(
             id=sid,
@@ -188,6 +199,7 @@ def active(project, source, skills, config, args):
             scope=record["scope"],
             route=record["route"],
             state=row[3],
+            entries=routing.entries(record["route"], skills),
             next=row[6],
             evidence=sorted(reviews.hashes(dest)),
             rules_changed=record["rules"] != rule_hash(source),

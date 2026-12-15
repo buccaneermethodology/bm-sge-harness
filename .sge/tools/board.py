@@ -20,7 +20,7 @@ def anchor(sid):
     return f"[记录](Artifacts/Goal-{sid}/README.md)"
 
 
-def read(root, skills, source):
+def validate(root, skills, source):
     for name in [
         "dashboard_governance_contract.json",
         "Big_Ideas.md",
@@ -36,6 +36,11 @@ def read(root, skills, source):
         "--contract",
         str(source / "Dashboard/dashboard_governance_contract.json"),
     )
+
+
+def read(root, skills, source, *, defer_validation=False):
+    if not defer_validation:
+        validate(root, skills, source)
     lines = safe(root, SESSION).read_text(encoding="utf-8").splitlines()
     rows = {}
     tracks = {

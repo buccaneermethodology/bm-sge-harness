@@ -1,5 +1,5 @@
 <!-- BM-SGE:BEGIN -->
 @AGENTS.md
 
-Use the shared project instructions above for every task. If imports are unavailable, read AGENTS.md from the repository root before working.
+若导入不可用，先读根目录 AGENTS.md。按任务主动选用工具核验的项目技能，按登记恢复已有工作。只有用户明确指定本任务的全局技能时，才按该文件说明传入 `--global-skill`。同一任务的后续命令主动重复原参数，用户无需重述。记录只供核验，不得凭记录自行授权。不按宿主同名技能的发现顺序替换来源，不跨任务继承。核验失败报告阻断，不自动回退。
 <!-- BM-SGE:END -->

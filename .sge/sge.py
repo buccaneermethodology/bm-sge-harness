@@ -65,6 +65,14 @@ def parser():
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
     cmds.add_parser("render").add_argument("--check", action="store_true")
     cmds.add_parser("kb-check").add_argument("--request", type=Path, required=True)
+    for name in ("route", "start", "resume", "note", "prepare", "admit", "finish", "kb-check"):
+        cmds.choices[name].add_argument(
+            "--global-skill",
+            action="append",
+            default=[],
+            metavar="NAME",
+            help="use only this explicitly requested skill from the trusted global directory for this task",
+        )
     return app
 
 
@@ -94,7 +102,15 @@ def main(args):
         offline=getattr(args, "offline", True),
         extras=config["optional_skills"] + getattr(args, "extra", []),
     )
+    overrides = getattr(args, "global_skill", [])
+    if overrides:
+        require(
+            project == SOURCE and os.getenv("CI", "").lower() != "true",
+            "global_override_requires_local_task",
+        )
+    shared, identities = skills.select(SOURCE, shared, overrides)
     if cmd == "kb-check":
+        require(not overrides or overrides == [routing.KB], "unexpected_global_skill")
         return knowledge.verify_delta(project, shared[routing.KB], args.request.resolve())
     if cmd in ("setup", "doctor"):
         require(shutil.which("git"), "missing_git")
@@ -106,6 +122,7 @@ def main(args):
             shared[routing.CONTRACT] / "scripts/validate_contract_package.py",
             shared[routing.CONTRACT] / "examples/minimal-contract",
         )
+        knowledge._checker(shared[routing.KB])
         if cmd == "setup" and project == SOURCE and not (project / ".git").exists():
             require(
                 not any((p / ".git").exists() for p in project.parents),
@@ -137,6 +154,8 @@ def main(args):
             args.external,
             load(args.facts) if args.facts else None,
         )
+        require(set(overrides) <= set(result["skills"]), "unused_global_skill")
+        result["skill_sources"] = {name: identities[name] for name in result["skills"]}
         if cmd == "route":
             return dict(result, entries=routing.entries(result, shared))
         return lifecycle.start(project, shared, SOURCE, args, result)
@@ -151,7 +170,7 @@ def main(args):
             args.base,
             args.ci or os.getenv("CI", "").lower() == "true",
         )
-    return lifecycle.active(project, SOURCE, shared, config, args)
+    return lifecycle.active(project, SOURCE, shared, config, args, identities)
 
 
 if __name__ == "__main__":

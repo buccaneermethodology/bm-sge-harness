@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from pathlib import Path
 from stat import S_IMODE
 import subprocess
@@ -40,6 +41,10 @@ def snapshot(root):
 
 class AdoptionTests(unittest.TestCase):
     def setUp(self):
+        # 通用合并和故障测试只使用小夹具。完整技能包另走真实入口。
+        bundle = patch.object(adoption, "bundle", return_value={})
+        self.addCleanup(bundle.stop)
+        self.bundle = bundle.start()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.src = Path(tmp.name).resolve() / "template"
@@ -78,6 +83,10 @@ class AdoptionTests(unittest.TestCase):
         for name in [
             "README.md",
             "LICENSE",
+            "create.py",
+            ".sge/template-files.json",
+            ".sge/template-sha256.json",
+            ".sge/tests/test_create.py",
             ".github/workflows/other.yml",
             "kb/private.md",
             ".sge/tools/__pycache__/x.pyc",
@@ -98,6 +107,10 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual((self.dst / WORKFLOW).read_bytes(), b"workflow")
         for name in [
             "LICENSE",
+            "create.py",
+            ".sge/template-files.json",
+            ".sge/template-sha256.json",
+            ".sge/tests/test_create.py",
             ".github/workflows/other.yml",
             "kb/private.md",
             ".sge/tools/__pycache__/x.pyc",
@@ -107,6 +120,84 @@ class AdoptionTests(unittest.TestCase):
         self.apply()
         self.apply(upgrade=True)
         self.assertEqual(installed, snapshot(self.dst))
+
+    def test_existing_creator_files_belong_to_product(self):
+        paths = ("create.py", ".sge/template-files.json", ".sge/template-sha256.json")
+        for name in paths:
+            write(self.src, name, b"template")
+            write(self.dst, name, b"product")
+        for options in ({}, {"upgrade": True}, {"rollback": True}):
+            report = self.apply(**options)
+            for name in paths:
+                self.assertNotIn(name, report["changes"])
+                self.assertEqual((self.dst / name).read_bytes(), b"product")
+
+    def test_legacy_history_upgrade_and_clean_removal(self):
+        lock = ".sge/skills.lock.json"
+        self.bundle.return_value = {lock: adoption.File(b"old", 0o644)}
+        self.apply()
+        write(self.dst, BOARD, b"product history")
+        self.doc.write_bytes(self.doc.read_bytes() + b"\nproduct rule")
+        skill = ".sge/skills/dashboard-governance/scripts/run.py"
+        extra = write(self.dst, ".sge/skills/my-tool/run.py", b"private")
+        self.bundle.return_value = {
+            lock: adoption.File(b"new", 0o644),
+            skill: adoption.File(b"entry", 0o644),
+        }
+        self.blocked()
+        self.apply(upgrade=True)
+        self.assertEqual((self.dst / skill).read_bytes(), b"entry")
+        self.assertFalse((self.dst / skill).stat().st_mode & 0o111)
+        self.apply(rollback=True)
+        self.assertEqual((self.dst / lock).read_bytes(), b"old")
+        self.assertFalse((self.dst / skill).parents[1].exists())
+        self.assertEqual(extra.read_bytes(), b"private")
+        self.assertEqual((self.dst / BOARD).read_bytes(), b"product history")
+        self.assertTrue(self.doc.read_bytes().endswith(b"product rule"))
+
+    def test_skill_drift_and_unexpected_files_block_the_batch(self):
+        entry = ".sge/skills/dashboard-governance/SKILL.md"
+        lock = ".sge/skills.lock.json"
+        notice = ".sge/THIRD_PARTY_NOTICES.md"
+        self.bundle.return_value = dict.fromkeys((entry, lock, notice), adoption.File(b"ok", 0o644))
+        self.apply()
+        write(self.src, TOOL, b"next")
+        for name in (entry, lock, notice):
+            write(self.dst, name, b"dirty")
+            self.blocked(upgrade=True)
+            self.blocked(rollback=True)
+            write(self.dst, name, b"ok")
+        (self.dst / entry).chmod(0o755)
+        self.blocked(upgrade=True)
+        self.blocked(rollback=True)
+        (self.dst / entry).chmod(0o644)
+        nested = write(self.dst, ".sge/skills/dashboard-governance/unknown.py", b"product")
+        self.blocked(upgrade=True)
+        self.blocked(rollback=True)
+        nested.unlink()
+        self.apply(upgrade=True)
+        write(self.dst, entry, b"changed after upgrade")
+        self.blocked(rollback=True)
+
+    def test_retired_skill_file_round_trip(self):
+        root = ".sge/skills/dashboard-governance/"
+        old, new = root + "old/a.py", root + "new/b.py"
+        self.bundle.return_value = {old: adoption.File(b"old", 0o644)}
+        self.apply()
+        self.bundle.return_value = {new: adoption.File(b"new", 0o644)}
+        self.apply(upgrade=True)
+        self.assertFalse((self.dst / old).parent.exists())
+        self.assertEqual((self.dst / new).read_bytes(), b"new")
+        self.apply(rollback=True)
+        self.assertFalse((self.dst / new).parent.exists())
+        self.assertEqual((self.dst / old).read_bytes(), b"old")
+
+    def test_version_string_is_not_a_baseline(self):
+        write(self.dst, ".sge/project.json", b'{"version":"0.1.0"}')
+        before = snapshot(self.dst)
+        with self.assertRaises(ValueError):
+            self.run_adopt(upgrade=True, apply=True)
+        self.assertEqual(snapshot(self.dst), before)
 
     def test_upgrade_and_rollback_stack(self):
         self.apply()
@@ -348,6 +439,43 @@ class AdoptionTests(unittest.TestCase):
         self.apply()
         self.apply(rollback=True)
         self.assertEqual(self.doc.read_bytes(), LOCAL)
+
+
+class BundledAdoptionTests(unittest.TestCase):
+    def test_real_package_and_offline_product(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve()
+            write(target, "create.py", b"product")
+            report = adoption.adopt(root, target, apply=True)
+            self.assertTrue(report["applied"], report["reasons"])
+            self.assertFalse((target / ".sge/template-files.json").exists())
+            self.assertFalse((target / ".sge/template-sha256.json").exists())
+            self.assertEqual((target / "create.py").read_bytes(), b"product")
+            self.assertTrue((target / ".sge/THIRD_PARTY_NOTICES.md").stat().st_size)
+            for name in ("sge-governed-checkpoints", "contract-first-delivery",
+                         "dashboard-governance", "doc-system-kb-builder"):
+                self.assertTrue((target / ".sge/skills" / name / "SKILL.md").is_file())
+            result = subprocess.check_output(
+                [sys.executable, "-I", "-B", ".sge/sge.py", "route", "--work", "consult"],
+                cwd=target, env={"PATH": os.environ["PATH"], "HOME": tmp},
+            )
+            self.assertFalse(json.loads(result)["register"])
+            self.assertTrue(adoption.adopt(root, target, apply=True, rollback=True)["applied"])
+            self.assertFalse((target / ".sge/skills").exists())
+
+    def test_corrupt_source_does_not_install(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / "template", Path(tmp) / "target"
+            target.mkdir()
+            shutil.copytree(root / ".sge/skills", source / ".sge/skills")
+            for name in ("skills.lock.json", "THIRD_PARTY_NOTICES.md"):
+                shutil.copyfile(root / ".sge" / name, source / ".sge" / name)
+            write(source, ".sge/skills/dashboard-governance/SKILL.md", b"changed")
+            with self.assertRaises(ValueError):
+                adoption.adopt(source, target, apply=True)
+            self.assertEqual(list(target.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ class Lifecycle(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
-        self.folder = Path(t.name)
+        self.folder = Path(t.name).resolve()
         self.root = self.folder / "shop"
         shutil.copytree(ROOT, self.root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
         self.env = os.environ.copy()
@@ -118,6 +118,71 @@ class Lifecycle(unittest.TestCase):
             )
         res = self.cli(*args)
         self.run_cmd("ssh-keygen", "-Y", "sign", "-n", "bm-sge", "-f", self.key, res["statement"])
+
+    def test_project_priority_and_scoped_override(self):
+        name = "dashboard-governance"
+        base = self.folder / "global"
+        self.env["AGENT_SKILLS_ROOT"] = str(base)
+        self.env["SGE_HOME"] = str(self.folder / "legacy")
+        local = self.root / ".sge/skills" / name
+        other = base / name
+        shutil.copytree(local, other)
+        (other / "VERSION").write_text("9.9.9")
+        marker = self.folder / "called"
+        script = other / "scripts/validate_dashboard.py"
+        script.write_text(
+            f"open({str(marker)!r}, 'a').close()\n"
+            + script.read_text().replace("from __future__ import annotations", "")
+        )
+        args = ("--global-skill", name)
+        self.assertEqual(self.cli("doctor", "--offline")["skills"][name], str(local))
+        self.assertFalse(marker.exists())
+        task = self.cli("start", *self.scope, *args)
+        self.assertTrue(marker.exists())
+        self.assertEqual(task["entries"][name], str(other / "SKILL.md"))
+        sources = task["route"]["skill_sources"]
+        self.assertEqual(sources[name]["version"], "9.9.9")
+        self.assertEqual(sum(p["source"] == "project" for p in sources.values()), 3)
+        self.assertNotIn(str(base), (self.ev.parent / "start.json").read_text())
+        marker.unlink()
+        self.cli("resume", "--id", "S-001", fail="task_skill_selection_mismatch")
+        self.assertFalse(marker.exists())
+        self.cli("resume", "--id", "S-001", *args)
+        marker.unlink()
+        next_task = self.cli("start", "--goal", "another", *self.scope[2:])
+        self.assertEqual(next_task["entries"][name], str(local / "SKILL.md"))
+        self.assertFalse(marker.exists())
+        (other / "VERSION").write_text("10.0.0")
+        self.cli("resume", "--id", "S-001", *args, fail="global_skill_drift")
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.folder / "legacy").exists())
+
+    def test_local_failure_never_falls_back(self):
+        name = "dashboard-governance"
+        base = self.folder / "global"
+        self.env["AGENT_SKILLS_ROOT"] = str(base)
+        local = self.root / ".sge/skills" / name
+        shutil.copytree(local, base / name)
+        (local / "SKILL.md").write_text("broken")
+        self.cli("start", *self.scope, fail="摘要")
+        local.rename(self.folder / "removed")
+        self.cli("start", *self.scope, fail="缺少项目技能")
+        self.assertFalse(self.ev.parent.exists())
+
+    def test_global_override_rejects_links_and_wrong_identity(self):
+        name = "dashboard-governance"
+        base = self.folder / "global"
+        self.env["AGENT_SKILLS_ROOT"] = str(base)
+        base.mkdir()
+        args = ("start", *self.scope, "--global-skill", name)
+        self.cli(*args, fail="全局技能")
+        (base / name).symlink_to(self.root / ".sge/skills" / name)
+        self.cli(*args, fail="链接")
+        (base / name).unlink()
+        shutil.copytree(self.root / ".sge/skills" / name, base / name)
+        (base / name / "SKILL.md").write_text("---\nname: wrong\n---")
+        self.cli(*args, fail="名称不符")
+        self.assertFalse(self.ev.parent.exists())
 
     def test_negative_write_boundary_does_not_create_a_permission_change(self):
         plain = [

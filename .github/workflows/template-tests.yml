@@ -15,14 +15,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install verified public packages in a fresh cache
+      - name: Verify bundled project skills without a user cache
         run: |
           set -eu
-          export SGE_HOME="$RUNNER_TEMP/harness"
-          echo "SGE_HOME=$SGE_HOME" >> "$GITHUB_ENV"
-          python3 -I -B .sge/sge.py setup --extra pdi --extra llm-artifact-evaluator
           python3 -I -B .sge/sge.py doctor --offline
-          echo "SGE_KB_TEST_SKILL=$(find "$SGE_HOME/skills" -type d -name doc-system-kb-builder)" >> "$GITHUB_ENV"
+          python3 -I -B .sge/sge.py route --work repair
+          echo "SGE_KB_TEST_SKILL=$PWD/.sge/skills/doc-system-kb-builder" >> "$GITHUB_ENV"
       - name: Run public package and integration tests without provider calls
         env:
           BM_SGE_TEST_NETWORK: '1'

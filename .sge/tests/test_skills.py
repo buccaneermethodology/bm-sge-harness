@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -105,10 +106,8 @@ class Installer(unittest.TestCase):
     def test_shipped_lock_and_tampering(self):
         real = skills._read_lock(ROOT)
         self.assertEqual(set(real), set(CORE + EXTRAS))
-        self.assertEqual(
-            [real[n]["tag"] for n in CORE + EXTRAS],
-            ["v1.3.0", "v0.5.0", "v2.1.0", "v1.1.0", "v0.1.0", "v1.1.0"],
-        )
+        for pin in real.values():
+            self.assertRegex(pin["tag"], r"^v?\d+\.\d+\.\d+$")
         for name in CORE:
             data = json.loads(LOCK.read_bytes())
             del data["skills"][name]
@@ -152,20 +151,28 @@ class Installer(unittest.TestCase):
         self.assertEqual(tuple(skills.resolve(self.root, extras="pdi")), CORE + ("pdi",))
         self.assertEqual(self.download.call_count, 6)
 
-    def test_shared_cache_coexistence_and_rollback(self):
+    def test_independent_upgrade_and_rollback(self):
         old = skills.resolve(self.root, install=True)
-        self.use(self.new)
-        new = skills.resolve(self.root, install=True)
-        self.assertNotEqual(new[CORE[0]], old[CORE[0]])
-        self.assertEqual(self.download.call_count, 5)
         other = self.base / "other"
-        (other / ".sge").mkdir(parents=True)
-        (other / ".sge" / LOCK.name).write_bytes(self.lock.read_bytes())
+        shutil.copytree(self.root, other)
+        self.use(self.new)
+        with self.assertRaises(ValueError):
+            skills.resolve(self.root, install=True)
+        backup = self.base / "backup"
+        old[CORE[0]].rename(backup)
+        new = skills.resolve(self.root, install=True)
+        self.assertEqual(self.download.call_count, 5)
+        self.assertEqual((new[CORE[0]] / "scripts/run.py").read_bytes(), b"2" * 40)
+        self.assertEqual(
+            (skills.resolve(other)[CORE[0]] / "scripts/run.py").read_bytes(), b"1" * 40
+        )
+        new[CORE[0]].rename(self.base / "updated")
+        backup.rename(old[CORE[0]])
         self.use(self.old)
         self.download.reset_mock()
         self.assertEqual(skills.resolve(self.root, offline=True), old)
-        self.assertEqual(skills.resolve(other, install=True), new)
         self.download.assert_not_called()
+        self.assertFalse(self.home.exists())
 
     def test_pollution_is_not_repaired_in_place(self):
         first = skills.resolve(self.root, install=True)[CORE[0]]
@@ -203,15 +210,12 @@ class Installer(unittest.TestCase):
     def test_links_and_unsafe_home(self):
         outside = self.base / "outside"
         outside.mkdir()
-        for path in (self.home, self.home / "skills"):
+        for path in (self.root / ".sge/skills", self.root / ".sge/skills" / CORE[0]):
             path.parent.mkdir(exist_ok=True)
             path.symlink_to(outside, target_is_directory=True)
             with self.assertRaises(ValueError):
                 skills.resolve(self.root, install=True)
             path.unlink()
-        for value in ("relative", str(self.home / ".." / "outside")):
-            with patch.dict(os.environ, SGE_HOME=value), self.assertRaises(ValueError):
-                skills.resolve(self.root, install=True)
         self.lock.unlink()
         self.lock.symlink_to(LOCK)
         with self.assertRaises(ValueError):
@@ -263,7 +267,10 @@ class PublicPackages(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(os.environ, SGE_HOME=str(Path(tmp).resolve())),
         ):
-            paths = skills.resolve(ROOT, install=True, extras=EXTRAS)
+            project = Path(tmp).resolve() / "fresh"
+            (project / ".sge").mkdir(parents=True)
+            shutil.copyfile(LOCK, project / ".sge" / LOCK.name)
+            paths = skills.resolve(project, install=True, extras=EXTRAS)
             self.assertEqual(set(paths), set(CORE + EXTRAS))
             for name, script, arg in (
                 (CORE[0], "task_classifier.py", "--help"),
@@ -285,7 +292,7 @@ class PublicPackages(unittest.TestCase):
                     timeout=30,
                 )
             with patch.object(skills, "_download", side_effect=AssertionError):
-                self.assertEqual(skills.resolve(ROOT, offline=True, extras=EXTRAS), paths)
+                self.assertEqual(skills.resolve(project, offline=True, extras=EXTRAS), paths)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,20 @@ import tempfile
 import uuid
 from typing import NamedTuple
 
+from . import skills
+
+LOCK = ".sge/skills.lock.json"
+NOTICE = ".sge/THIRD_PARTY_NOTICES.md"
+SKILLS = ".sge/skills"
+CORE_DIRS = tuple(f"{SKILLS}/{name}" for name in skills.CORE)
+
+TEMPLATE_ONLY = {
+    ".sge/template-files.json",
+    ".sge/template-sha256.json",
+    ".sge/tests/test_create.py",
+    ".sge/tests/test_latest.py",
+    ".sge/tools/latest.py",
+}
 STORE = ".sge-adoption"
 DOCS = {"AGENTS.md", "CLAUDE.md"}
 FIXED = DOCS | {
@@ -52,6 +66,7 @@ def _allowed(name):
     path = PurePosixPath(name)
     return (
         bool(path.parts)
+        and name not in TEMPLATE_ONLY
         and str(path) == name
         and ".." not in path.parts
         and "\\" not in name
@@ -109,6 +124,72 @@ def _read(root, name):
     return File(path.read_bytes(), stat.S_IMODE(info.st_mode))
 
 
+def is_bundle(name):
+    return name in (LOCK, NOTICE) or name.startswith(SKILLS + "/")
+
+
+def bundle(root):
+    """只从当前受信工具验证过的项目目录取四项技能。绝不导入目标仓程序。"""
+    resolved = skills.resolve(root, offline=True)
+    files = {}
+    for name in (LOCK, NOTICE):
+        item = _read(root, name)
+        if not item or not item.data.strip():
+            raise ValueError(f"缺少技能锁或随附声明 {name}")
+        files[name] = item
+    for key in skills.CORE:
+        folder = _path(root, f"{SKILLS}/{key}")
+        if resolved[key] != folder or not folder.is_dir():
+            raise ValueError(f"缺少随项目交付的技能 {key}")
+        for path in folder.rglob("*"):
+            name = path.relative_to(root).as_posix()
+            if path.is_symlink() or not _allowed(name):
+                raise ValueError(f"技能含不受支持的路径 {name}")
+            if not path.is_dir():
+                item = _read(root, name)
+                if not item or item.mode & 0o111 or path.stat().st_nlink != 1:
+                    raise ValueError(f"技能文件权限或链接异常 {name}")
+                files[name] = item
+    return files
+
+
+def _parents(names):
+    return {
+        parent.as_posix()
+        for name in names
+        if name.startswith(SKILLS + "/")
+        for parent in PurePosixPath(name).parents
+        if parent.as_posix() not in (".", ".sge")
+    }
+
+
+def _check_bundle(target, base, incoming, conflicts):
+    """额外文件、空目录、模式漂移都会改变锁定树。其他项目程序不归接入管理。"""
+    expected = {n for n in base.keys() | incoming.keys() if is_bundle(n)}
+    if not expected:
+        return
+    dirs = _parents(expected)
+    for folder in CORE_DIRS:
+        path = _path(target, folder)
+        if not path.exists():
+            continue
+        if not path.is_dir():
+            raise ValueError(f"技能目录被占用 {folder}")
+        for child in path.rglob("*"):
+            name = child.relative_to(target).as_posix()
+            if child.is_symlink() or name not in (dirs if child.is_dir() else expected):
+                conflicts[name] = "技能目录含未登记内容"
+    for name in expected:
+        item = _read(target, name)
+        if item and (
+            (target / name).stat().st_nlink != 1
+            or (name.startswith(SKILLS + "/") and item.mode & 0o111)
+        ):
+            conflicts[name] = "技能文件链接或执行权限异常"
+        if name in base and (not item or _hash(item.data) != base[name]):
+            conflicts[name] = "技能、锁或声明偏离接入基线"
+
+
 def _inventory(root):
     if not _path(root, ".sge").is_dir():
         raise ValueError("模板缺少 .sge 目录")
@@ -120,7 +201,7 @@ def _inventory(root):
     def walk(folder):
         for path in folder.iterdir():
             name = path.relative_to(root).as_posix()
-            if not _allowed(name):
+            if name == SKILLS or is_bundle(name) or not _allowed(name):
                 continue
             if path.is_symlink():
                 raise ValueError(f"模板含符号链接 {name}")
@@ -130,7 +211,7 @@ def _inventory(root):
                 names.add(name)
 
     walk(root / ".sge")
-    return {n: f for n in sorted(names) if (f := _read(root, n)) is not None}
+    return {n: f for n in sorted(names) if (f := _read(root, n)) is not None} | bundle(root)
 
 
 def _split(data):
@@ -144,10 +225,37 @@ def _split(data):
     return data[:start], data[start:stop], data[stop:]
 
 
+def _legacy_base(target):
+    """只认可公开 v0.1.0 的完整受管内容，不能仅凭版本号接管无历史的项目。"""
+    # 5c1c2158069e6308cbe2ad805df46fd6134a100a 的受管文件，排除只在首次接入时补齐的页面。
+    names = FIXED | {
+        ".sge/" + path
+        for path in (
+            "ADOPTION.md INSTALL.md KNOWLEDGE.md REFERENCE.md REVIEW.md adapters/README.md "
+            "project.json routing.json schemas/facts.json sge.py skills.lock.json "
+            "tests/test_adoption.py tests/test_knowledge.py tests/test_lifecycle.py "
+            "tests/test_skills.py tests/test_trials.py tools/__init__.py tools/adoption.py "
+            "tools/board.py tools/changes.py tools/common.py tools/knowledge.py tools/lifecycle.py "
+            "tools/reviews.py tools/routing.py tools/skills.py trials/README.md trials/cases.py "
+            "trials/hosts.py trials/manual.md trials/run.py"
+        ).split()
+    }
+    base = {}
+    for name in sorted(names):
+        item = _read(target, name)
+        if item:
+            base[name] = _hash(_split(item.data)[1] if name in DOCS else item.data)
+    digest = _hash(json.dumps(base, sort_keys=True).encode())
+    if digest != "5447330d0b771877a1f036c7444fb967878fbc6ada4b7be5b5d0501035d013a1":
+        raise ValueError("升级需要原接入历史或完整未改动的 v0.1.0 受管文件")
+    return base
+
+
 def _plan(source, target, previous, upgrade, conflicts, kept):
     base = previous["base"].copy()
     changes = {}
     incoming = _inventory(source)
+    _check_bundle(target, base, incoming, conflicts)
     config = ".sge/project.json"
     for name in sorted(incoming.keys() | DOCS | base.keys() | {config}):
         new = incoming.get(name)
@@ -165,7 +273,7 @@ def _plan(source, target, previous, upgrade, conflicts, kept):
                 conflicts[name] = "已有项目协议不兼容或无法判定"
                 continue
         if _seed(name):
-            if not previous["id"] and old is None and new:
+            if not previous["id"] and not upgrade and old is None and new:
                 changes[name] = (old, new)
             elif old:
                 kept.append(name)
@@ -180,7 +288,13 @@ def _plan(source, target, previous, upgrade, conflicts, kept):
                 conflicts[name] = "已有完整 SGE 约束，请先人工核对"
                 continue
         if not new:
-            if name in base:
+            if name in base and name.startswith(SKILLS + "/"):
+                if upgrade and old and _hash(old.data) == base[name]:
+                    changes[name] = (old, None)
+                    del base[name]
+                else:
+                    conflicts[name] = "技能文件已退役，需从干净基线显式升级"
+            elif name in base:
                 kept.append(name)
             continue
         desired = new.data
@@ -261,6 +375,7 @@ def _undo(target, record, conflicts):
     if not record["id"]:
         raise ValueError("没有可回滚的接入记录")
     changes = {}
+    _check_bundle(target, record["base"], {}, conflicts)
     for name, meta in record["files"].items():
         old = None
         if meta["before"] is not None:
@@ -269,6 +384,12 @@ def _undo(target, record, conflicts):
                 raise ValueError(f"备份缺失或摘要错误 {name}")
             old = File(saved.data, meta["mode"])
         now = _read(target, name)
+        if meta["after"] is None:
+            if now:
+                conflicts[name] = "退役路径已重新占用"
+            else:
+                changes[name] = (None, old)
+            continue
         if not now:
             conflicts[name] = "接入后文件已删除"
             continue
@@ -315,17 +436,23 @@ def _write(path, file):
         temp.unlink(missing_ok=True)
 
 
-def _backup(target, previous, base, changes):
+def _backup(target, previous, base, changes, new_dirs):
     files = {
         n: {
             "before": _hash(old.data) if old else None,
             "mode": old.mode if old else None,
-            "after": _hash(new.data),
+            "after": _hash(new.data) if new else None,
         }
         for n, (old, new) in changes.items()
     }
     raw = json.dumps(
-        {"previous": previous, "base": base, "files": files, "nonce": uuid.uuid4().hex},
+        {
+            "previous": previous,
+            "base": base,
+            "files": files,
+            "nonce": uuid.uuid4().hex,
+            "created_dirs": sorted(new_dirs),
+        },
         sort_keys=True,
     ).encode()
     revision = _hash(raw)
@@ -338,6 +465,13 @@ def _backup(target, previous, base, changes):
     return revision
 
 
+def _prune_empty(target, candidates):
+    for name in sorted(candidates, reverse=True):
+        directory = _path(target, name)
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+
+
 def _commit(target, head, previous, base, changes, rollback):
     store = _path(target, STORE)
     if not store.exists():
@@ -348,18 +482,28 @@ def _commit(target, head, previous, base, changes, rollback):
     lock = store / "lock"
     lock.mkdir(mode=0o700)
     done = []
+    new_dirs = set()
     try:
         _check_store(target)
         if _read(target, STORE + "/HEAD") != head:
             raise ValueError("基线已改变，请重新预览")
+        new_dirs = {n for n in _parents(changes) if not _path(target, n).exists()}
         revision = (
-            previous["previous"] if rollback else _backup(target, previous["id"], base, changes)
+            previous["previous"]
+            if rollback
+            else _backup(target, previous["id"], base, changes, new_dirs)
         )
         for name, (old, new) in changes.items():
             if _read(target, name) != old:
                 raise ValueError(f"预览后文件已改变 {name}")
             _write(_path(target, name), new)
             done.append(name)
+        # 只清理由本次操作创建或新版退役的空技能目录，避免改变还原后的树摘要。
+        candidates = (
+            set(previous.get("created_dirs", ())) & _parents(changes)
+            if rollback else _parents(previous["base"]) - _parents(base)
+        )
+        _prune_empty(target, candidates)
         _write(store / "HEAD", File(revision.encode(), 0o600))
         return revision
     except BaseException:
@@ -367,6 +511,7 @@ def _commit(target, head, previous, base, changes, rollback):
             old, new = changes[name]
             if _read(target, name) == new:
                 _write(_path(target, name), old)
+        _prune_empty(target, new_dirs)
         raise
     finally:
         lock.rmdir()
@@ -395,7 +540,7 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
             base = _history(target, previous["previous"])["base"]
         else:
             if upgrade and not previous["id"]:
-                raise ValueError("升级需要已有接入基线")
+                previous["base"] = _legacy_base(target)
             base, changes = _plan(source, target, previous, upgrade, conflicts, kept)
         pending = bool(changes or base != previous["base"] or rollback)
         applied = bool(apply and not conflicts and pending)

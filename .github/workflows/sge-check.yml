@@ -27,11 +27,10 @@ jobs:
           REVIEW_KEYS: ${{ vars.SGE_REVIEWERS }}
         run: |
           set -eu
-          export SGE_HOME="$RUNNER_TEMP/sge"
           export SGE_BUILDERS="$RUNNER_TEMP/builders"
           printf '%s\n' "$BUILDER_KEYS" > "$SGE_BUILDERS"
           export SGE_REVIEWERS="$RUNNER_TEMP/allowed_signers"
           printf '%s\n' "$REVIEW_KEYS" > "$SGE_REVIEWERS"
-          python3 -I -B trusted/.sge/sge.py setup
+          python3 -I -B trusted/.sge/sge.py doctor --offline
           merge_base="$(git -C candidate merge-base "$BASE" HEAD)"
           python3 -I -B trusted/.sge/sge.py --project candidate check --ci --base "$merge_base"

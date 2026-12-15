@@ -1,73 +1,63 @@
-# 安装与复用技能
+# v0.2.0 预览版 · 项目技能使用指南
 
-在受信任的模板仓库根目录运行以下命令。安装模块只依赖 Python 3.10 及以上版本的标准库。命令行自检还需要 Git。首次下载需要通过 HTTPS 访问 `codeload.github.com`，无需令牌或账号。
+## 选一种起点
 
-```sh
-python3 --version
-python3 -B .sge/sge.py setup
-python3 -B .sge/sge.py doctor --offline
-```
+准备 Git 和 Python 3.10 或更高版本，保留隐藏目录。先审阅模板来源、脚本与[第三方许可](../THIRD_PARTY_NOTICES.md)。
 
-默认使用当前用户的 `~/.cache/bm-sge`。可在安装前设置环境变量 `SGE_HOME`，指向自己独占写权限的绝对目录。多个仓库使用同一个目录即可复用。安装器不会修改全局技能、安装 Python 包或自动启用完整治理协议。模板只按任务使用可独立调用的能力。自检返回 `ready` 说明本地基础检查通过，评审身份、业务验收和外部操作授权仍需单独确认。
-
-## 选择技能
-
-[锁文件](skills.lock.json)记录公开仓库、标签、精确提交、技能子目录及完整目录树的 SHA-256 摘要。
-
-| 技能 | 版本 | 默认用途 |
+| 想做什么 | 从哪里开始 | 使用的版本 |
 | --- | --- | --- |
-| sge-governed-checkpoints | v1.3.0 | 核心，任务分类 |
-| dashboard-governance | v0.5.0 | 核心，看板检查 |
-| contract-first-delivery | v2.1.0 | 核心，合同包结构检查 |
-| doc-system-kb-builder | v1.1.0 | 核心，知识变更检查 |
-| pdi | v0.1.0 | 选装，问题改进指南 |
-| llm-artifact-evaluator | v1.1.0 | 选装，结构化产物评估 |
+| 新建项目，取当前正式版 | 下载并解压模板，在模板根运行 `python3 create.py my-app`。省略名称可交互选择 | 建仓时联网查询四个官方仓库的 GitHub latest 正式发布。锁定提交和目录摘要。无法取到或不兼容就停止，不降级 |
+| 沿用随包版本 | 克隆 GitHub **Use this template** 创建的仓库，或直接用完整 ZIP | 随包四项官方快照，开箱可用，无需安装。ZIP 尚无 Git 仓时，在其他仓库之外运行 `python3 .sge/sge.py setup --offline` 初始化 |
+| 接入已有项目 | 用独立、干净的模板预览 `python3 .sge/sge.py adopt --target ../product --dry-run` | 审阅模板差异、项目定制和冲突后再应用 |
+
+创建器默认在模板旁新建本地 Git 仓并建立初始提交，不覆盖同名目录。示例成功后用 `cd ../my-app` 进入项目。已获授权且 `gh auth status` 显示正确账号时，可用 `python3 create.py NAME --private` 或 `python3 create.py NAME --public` 建 GitHub 仓库，二选一。公开前检查发布范围和敏感信息。远端操作失败时保留本地项目，先核对远端实际状态。
+
+进入产品根目录运行 `python3 .sge/sge.py doctor --offline`。检查 `ready`、`git_root` 和技能清单。自检不授予外部权限。若 `review_tools` 为假，按[复核说明](REVIEW.md)配置受信身份后才能关闭受治理任务。
+
+## 技能都放在哪里
+
+每个项目各自保存 `.sge/skills/<name>/` 和[锁文件](skills.lock.json)。日常操作不追踪上游最新版本，不依赖用户共享缓存，不改全局安装。项目 A 的升级、回滚或移除不应影响项目 B。
+
+| 默认随附 | 用途 |
+| --- | --- |
+| `sge-governed-checkpoints` | 按任务事实分类 |
+| `dashboard-governance` | 核对看板与任务登记 |
+| `contract-first-delivery` | 检查已使用的合同包 |
+| `doc-system-kb-builder` | 核验知识变化 |
+
+### 补缺与选装
+
+只在缺少锁定内容且允许下载时运行 `python3 .sge/sge.py setup`。它按锁补缺，不查询新版。离线模式不会下载。已存在的内容被改写、混入额外文件或链接时，停止使用并保留现场。从可信来源恢复匹配的完整目录及权限，再离线自检，不要修改锁来迁就损坏内容。在技能目录之外保存日志和缓存。
+
+按需选装问题改进指南 `pdi` 或产物评估器 `llm-artifact-evaluator`。可只保留其中一个参数。
 
 ```sh
-python3 -B .sge/sge.py setup --extra pdi --extra llm-artifact-evaluator
-python3 -B .sge/sge.py doctor --offline --extra pdi --extra llm-artifact-evaluator
+python3 .sge/sge.py setup --extra pdi --extra llm-artifact-evaluator
+python3 .sge/sge.py doctor --offline --extra pdi --extra llm-artifact-evaluator
 ```
 
-`--extra` 只对本次命令生效。要让项目后续命令也加载选装技能，在 [project.json](project.json) 的 `optional_skills` 数组中列出相应全名，再运行 `setup`。选装包已缓存时，未选用它的项目仍默认只解析四个核心。
+`--extra` 只对当前命令选用，文件留在项目内。要供后续命令使用，在 [project.json](project.json) 的 `optional_skills` 列出所需名称并复查。移除选装项前先核对在途任务，撤销该项目的选用配置，再经审查移除对应副本并自检。保留四项核心。
 
-## 离线、异常和回滚
+## 只为这次任务使用全局技能
 
-- 联网机器先运行 `setup`，选装项按需加入。离线机器可复制整个 `SGE_HOME/skills` 子树并保留文件内容、目录结构和可执行位，再运行 `setup --offline`。禁止通过软链接或硬链接共享。离线缺包会报告缺少的技能，绝不会回退联网。
-- 每次解析都重新核验所选技能，新增文件、删除、改写、可执行位改变、额外空目录、链接和特殊文件都会导致拒绝。发生污染时保留现场，切换到新的空 `SGE_HOME` 重新安装或导入干净缓存。安装器不会自动覆盖污染。不要在缓存里生成日志和字节码。
-- 缓存路径是 `SGE_HOME/skills/<commit>-<tree_sha256>/<技能名>`。同一版本复用，其他版本并存。每个技能先在同级临时目录校验，再通过重命名放入缓存。若下载中断，已验证成功的技能可继续复用。
-- 回滚时从可信版本恢复项目的 `.sge/skills.lock.json`，再运行 `setup --offline`。本机缺旧包时允许联网后运行 `setup`。旧锁必须在当前安装器的信任清单中，且仍含四个核心。首次发布只信任随附锁。若安装器跨版本不兼容，恢复配套的受信模板版本。不要手工改写缓存或用新锁冒充旧版本。
-
-## 供调用者使用
-
-[安装模块](tools/skills.py) 的 `resolve(root, *, install=False, offline=False, extras=())` 接收模板仓库根路径，返回技能全名到实际目录的字典。只有 `install=True` 且 `offline=False` 才会下载缺包。默认只读，失败抛出 `ValueError`。只有解析成功后才可以使用返回路径。
-
-四个核心的上述独立入口均只需要标准库。选装评估器还会导入包内的同目录模块，运行时使用 `-E -s -B`，保留脚本目录的导入能力并禁写字节码。使用 `-I` 会隐藏该目录。以下示例在仓库根目录运行，仅读取帮助。
+例如用户说“这次修复只用全局的 dashboard-governance”。Agent 从用户控制的 `AGENT_SKILLS_ROOT` 读取，未设置时默认 `~/.codex/skills`。使用受信的同名目录，核对 `SKILL.md` 声明名和所需脚本。不要从待审项目取得全局根目录。项目中的其他技能和下一任务仍按项目锁解析。
 
 ```sh
-python3 -B - <<'PY'
-from pathlib import Path
-import subprocess
-import sys
-sys.path.insert(0, str(Path.cwd() / ".sge" / "tools"))
-from skills import resolve, script_path
-
-name = "llm-artifact-evaluator"
-paths = resolve(Path.cwd(), offline=True, extras=[name])
-entry = script_path(paths, name, "evaluate_artifacts.py")
-subprocess.run([sys.executable, "-E", "-s", "-B", str(entry), "--help"], check=True)
-PY
+python3 .sge/sge.py route --work repair --global-skill dashboard-governance
+python3 .sge/sge.py start --work repair --global-skill dashboard-governance \
+  --goal '修复导出漏行' --builder developer \
+  --accept '只改导出和测试，核对两行完整输出和空输入，独立复核'
+python3 .sge/sge.py resume --id S-001 --global-skill dashboard-governance
 ```
 
-扩展调用时先用 `script_path(paths, 技能全名, 脚本文件名)` 检查目标。治理包中只有 `stop_gate.py` 和 `workflow_delivery.py` 需要额外检查 `jsonschema==4.26.0`。模板默认不调用它们。若另行接入，须在实际执行的解释器环境中满足依赖并单独确认适用的协议和权限。PDI 仅提供阅读材料。
+将示例身份和编号换成实际值。`route` 只预览。只指定本次分类命中的技能，项目锁定内容仍须完整。多个技能逐一重复 `--global-skill NAME`。登记保留来源类型、名称和摘要，不保存私人绝对路径、密钥或令牌。后续按以下规则执行。
 
-## 维护者核验
+- **同一任务**的 `resume`、`note`、`admit`、`prepare`、`finish` 都由 Agent 按原先已确认的用户指示重复传入同一组参数。用户无需重新点名。记录只用于比对，不能单独授权执行本机代码。交接时无法确认原指示就先查可信来源。
+- 漏传、换源、缺失、内容污染或摘要不符时阻断。核对原指示和记录，恢复受信版本后重试，不静默回退或改写旧任务。不要写进项目默认配置、宿主启动参数或下一任务。
+- 单独核验知识时，如用户明确指定，可给 `kb-check` 加 `--global-skill doc-system-kb-builder`，见[核验示例](KNOWLEDGE.md)。CI 只用受信基线，不能按候选记录运行个人技能或候选检查器。宿主原生发现顺序另见[接入说明](adapters/README.md)。
 
-1. 通过 GitHub 的公开提交接口 `/repos/<所属组织>/<仓库>/commits/<标签>` 核实完整提交号。按该提交获取归档，核对根目录与提交标记，只选取锁中的技能目录。安装时不再查浮动标签。压缩体上限 16 MiB，展开后整个源归档上限 64 MiB。
-2. 树摘要包含技能目录下所有相对路径，使用正斜杠，按路径排序。目录记为 `[路径,"d"]`，普通文件记为 `[路径,"f",原始字节的SHA256十六进制值]`，可执行文件将 `"f"` 换成 `"x"`。列表用 UTF-8 紧凑 JSON 序列化，保留非 ASCII 字符，再计算 SHA-256。排除技能根目录自身，不排除隐藏文件。
-3. 独立核对新锁及依赖变化后，用相同 JSON 编码并递归排序对象键，计算整个锁的 SHA-256，追加到安装模块的 `_TRUSTED_LOCKS`。保留兼容旧锁摘要。未知摘要、重复键和核心缺失一律拒绝。可信边界是经审核的安装器及锁文件，若二者同时被替换，须从受信来源重新获取模板。
-4. 运行离线测试和显式联网测试。离线测试用两份模拟锁验证并存和回滚。联网测试用独立临时缓存下载真实六包，检查五个脚本入口并离线重验，结束后清理该临时缓存。
+## 升级和回滚
 
-```sh
-python3 -B .sge/tests/test_skills.py -v
-BM_SGE_TEST_NETWORK=1 python3 -B .sge/tests/test_skills.py -v
-```
+先保全本地改动。从独立、干净的新版本模板根目录预览 `python3 .sge/sge.py upgrade --target ../product --dry-run`。尚无接入基线的模板 Git 仓，可先从对应版本的干净模板用 `adopt` 核对并建立基线，再从新版升级。
+
+把项目的 `.sge/skills/`、锁文件、来源声明、许可和对应工具放在一起审查。冲突先处理。确认预览无误后，将所选命令的 `--dry-run` 换成 `--apply`。回到产品根目录运行离线自检和实际任务预览。需要撤销最近一次接入或升级时，从独立模板运行 `python3 .sge/sge.py adopt --target ../product --rollback` 预览，核对本地备份和后续改动后才加 `--apply`。详见[接入与回滚](ADOPTION.md)。

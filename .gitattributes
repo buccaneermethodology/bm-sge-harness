@@ -1,0 +1,13 @@
+# Preserve template and upstream file hashes across checkouts.
+/.sge/** -text
+/.github/workflows/* text eol=lf
+/Dashboard/*.md text eol=lf
+/Dashboard/dashboard_governance_contract.json text eol=lf
+/kb/** text eol=lf
+/*.md text eol=lf
+/.gitattributes text eol=lf
+/.gitignore text eol=lf
+/LICENSE text eol=lf
+/create.py text eol=lf
+/Create.command text eol=lf
+/Create.cmd text eol=lf

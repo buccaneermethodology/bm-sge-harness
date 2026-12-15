@@ -1,4 +1,4 @@
-"""按仓库锁文件复用用户缓存。解析和安装均不执行包内代码。"""
+"""按仓库锁文件校验项目技能。解析和安装均不执行包内代码。"""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ import os
 from pathlib import Path
 import re
 import stat
-import sys
 import tarfile
 import tempfile
 import urllib.request
+import time
+from urllib.error import HTTPError
 import zlib
 
 CORE = (
@@ -25,7 +26,7 @@ CORE = (
     "doc-system-kb-builder",
 )
 EXTRAS = ("pdi", "llm-artifact-evaluator")
-# 模板维护者审核新锁后追加，保留旧摘要才能只换锁文件回滚。
+# 新项目刷新时只替换经官方发布核验的锁摘要，原项目保持不变。
 _TRUSTED_LOCKS = {
     "e213e87fb01614cdba31617114ba35fe36c2972d251aa94b0279bfdc7228ddf1",
 }
@@ -86,13 +87,31 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("拒绝技能下载重定向")
 
 
+def public_bytes(url, limit):
+    """Retry temporary transport failures only. Never retry a bad pin or a bad payload."""
+    for attempt in range(4):
+        try:
+            with urllib.request.build_opener(_NoRedirect()).open(url, timeout=30) as response:
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
+                    raise ValueError("技能下载超出大小限制")
+                if response.headers.get("Content-Length") and int(
+                    response.headers["Content-Length"]
+                ) != len(raw):
+                    raise OSError("下载中断")
+                return raw
+        except HTTPError as exc:
+            if exc.code < 500 or attempt == 3:
+                raise
+        except (OSError, HTTPException):
+            if attempt == 3:
+                raise
+        time.sleep(2**attempt)
+
+
 def _download(pin: dict) -> bytes:
     url = f"https://codeload.github.com/{pin['repo']}/tar.gz/{pin['commit']}"
-    with urllib.request.build_opener(_NoRedirect()).open(url, timeout=45) as response:
-        raw = response.read(_MAX_DOWNLOAD + 1)
-    if len(raw) > _MAX_DOWNLOAD:
-        raise ValueError("技能压缩包超出大小限制")
-    return raw
+    return public_bytes(url, _MAX_DOWNLOAD)
 
 
 def _unpack(raw: bytes, pin: dict, dest: Path):
@@ -129,7 +148,7 @@ def _unpack(raw: bytes, pin: dict, dest: Path):
             path.chmod(0o700 if entry.mode & 0o111 else 0o600)
 
 
-def _verify(folder: Path, pin: dict):
+def tree_hash(folder: Path):
     rows = []
     total = 0
     pending = [folder]
@@ -153,19 +172,15 @@ def _verify(folder: Path, pin: dict):
                     ]
                 )
             else:
-                raise ValueError(f"技能缓存含链接或特殊文件：{rel}")
-    if _digest(sorted(rows)) != pin["tree_sha256"] or not (folder / "SKILL.md").is_file():
-        raise ValueError(f"技能树摘要不符，拒绝使用或覆盖：{folder}")
+                raise ValueError(f"技能目录含链接或特殊文件：{rel}")
+    if not (folder / "SKILL.md").is_file():
+        raise ValueError(f"缺少 SKILL.md：{folder.name}")
+    return _digest(sorted(rows))
 
 
-def _cache_home() -> Path:
-    home = Path(os.environ.get("SGE_HOME", "~/.cache/bm-sge")).expanduser()
-    if not home.is_absolute() or ".." in home.parts:
-        raise ValueError("SGE_HOME 必须是无上级跳转的绝对目录")
-    # macOS 自带的临时目录别名。其他符号链接一律拒绝。
-    if sys.platform == "darwin" and home.parts[1:2] in (("tmp",), ("var",)):
-        home = Path("/private", *home.parts[1:])
-    return home
+def _verify(folder: Path, pin: dict):
+    if tree_hash(folder) != pin["tree_sha256"]:
+        raise ValueError(f"项目技能摘要不符，拒绝使用或覆盖：{folder.name}")
 
 
 def _exists(path: Path) -> bool:
@@ -175,7 +190,7 @@ def _exists(path: Path) -> bool:
         except FileNotFoundError:
             return False
         if not stat.S_ISDIR(mode):
-            raise ValueError(f"缓存路径含链接或非目录：{node}")
+            raise ValueError(f"技能路径含链接或非目录：{node}")
     return True
 
 
@@ -184,7 +199,7 @@ def _install(path: Path, pin: dict):
     if not _exists(path.parent):
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not _exists(path.parent):
-        raise ValueError("缓存目录不可用")
+        raise ValueError("技能目录不可用")
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         stage = Path(tmp) / path.name
         stage.mkdir(mode=0o700)
@@ -208,24 +223,26 @@ def resolve(root: Path, *, install=False, offline=False, extras=()) -> dict[str,
         selected = {extras} if isinstance(extras, str) else set(extras)
         if not selected <= set(EXTRAS) & pins.keys():
             raise ValueError("未知或未锁定的选装技能")
-        cache = _cache_home() / "skills"
+        local = Path(root).resolve(strict=True) / ".sge/skills"
         result = {}
         missing = []
         for name in CORE + tuple(x for x in EXTRAS if x in selected):
             pin = pins[name]
-            path = cache / (pin["commit"] + "-" + pin["tree_sha256"]) / name
+            path = local / name
             if _exists(path):
                 _verify(path, pin)
             else:
                 missing.append(name)
             result[name] = path
         if missing and (offline or not install):
-            raise ValueError("缺少锁定的技能缓存，请联网安装：" + ", ".join(missing))
+            raise ValueError(
+                "缺少项目技能，请从可信版本恢复或运行 setup 补齐：" + ", ".join(missing)
+            )
         for name in missing:
             path = result[name]
             _install(path, pins[name])
             if not _exists(path):
-                raise ValueError(f"缓存写入失败：{name}")
+                raise ValueError(f"技能写入失败：{name}")
             _verify(path, pins[name])
         return result
     except ValueError:
@@ -242,6 +259,57 @@ def resolve(root: Path, *, install=False, offline=False, extras=()) -> dict[str,
         OverflowError,
     ) as exc:
         raise ValueError(f"技能解析或安装失败：{exc}") from exc
+
+
+def select(root, resolved, names):
+    """Explicit overrides are supplied by the caller, never inferred from task data."""
+    pins = _read_lock(root)
+    chosen = set(names)
+    if len(chosen) != len(names) or not chosen <= resolved.keys():
+        raise ValueError("未知、未启用或重复的全局技能")
+    selected = dict(resolved)
+    identities = {}
+    for name, local in resolved.items():
+        pin = pins[name]
+        if name not in chosen:
+            identities[name] = dict(
+                source="project",
+                version=pin["tag"],
+                tree_sha256=pin["tree_sha256"],
+                commit=pin["commit"],
+            )
+            continue
+        base = Path(os.getenv("AGENT_SKILLS_ROOT", "~/.codex/skills")).expanduser()
+        if not base.is_absolute() or ".." in base.parts:
+            raise ValueError("请指定可信的全局技能绝对目录")
+        folder = base / name
+        if not _exists(folder) or folder.resolve().is_relative_to(root.resolve()):
+            raise ValueError(f"全局技能不存在或指向项目内部：{name}")
+        digest = tree_hash(folder)
+        header = (folder / "SKILL.md").read_text(encoding="utf-8").split("---", 2)
+        if (
+            len(header) != 3
+            or header[0].strip()
+            or re.findall(r"^name:[ \t]*(\S+)[ \t]*$", header[1], re.M) != [name]
+        ):
+            raise ValueError(f"全局技能名称不符：{name}")
+        script = {
+            CORE[0]: "task_classifier.py",
+            CORE[1]: "validate_dashboard.py",
+            CORE[2]: "validate_contract_package.py",
+            CORE[3]: "check_kb_delta.py",
+            EXTRAS[1]: "evaluate_artifacts.py",
+        }.get(name)
+        if script and not (folder / "scripts" / script).is_file():
+            raise ValueError(f"全局技能缺少兼容入口：{name}")
+        version = pin["tag"] if digest == pin["tree_sha256"] else "unknown"
+        if (folder / "VERSION").is_file():
+            label = (folder / "VERSION").read_text(encoding="utf-8").strip()
+            if re.fullmatch(r"v?[0-9]+(?:[.][0-9]+){1,3}(?:[-+][A-Za-z0-9.-]+)?", label):
+                version = label
+        selected[name] = folder
+        identities[name] = dict(source="global", version=version, tree_sha256=digest)
+    return selected, identities
 
 
 def script_path(resolved: dict[str, Path], name: str, filename: str) -> Path:

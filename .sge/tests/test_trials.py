@@ -54,8 +54,6 @@ class TrialTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.cache = self.root / "cache"
-        (self.cache / "skills").mkdir(parents=True)
         self.out = self.root / "out"
         (self.out / "work").mkdir(parents=True)
 
@@ -84,21 +82,28 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(run.summary(self.out)["first_pairs"], {"missing": 72})
 
     def test_control_is_manual_and_has_no_harness(self):
-        with patch.dict(os.environ, SGE_HOME=str(self.cache)), patch.object(run, "sge") as sge:
+        files = run.template()
+        with patch.object(run, "sge") as sge:
             for case in cases.WORK:
                 repo = self.root / case
-                run.prepare(repo, run.Job("claude", "python", case, 1, "control"), run.template())
+                run.prepare(repo, run.Job("claude", "python", case, 1, "control"), files)
                 self.assertTrue((repo / "kb/README.md").is_file())
-                self.assertFalse((repo / ".sge").exists())
+                self.assertEqual(
+                    {p.name for p in (repo / ".sge").iterdir()},
+                    {"skills", "skills.lock.json", "THIRD_PARTY_NOTICES.md"},
+                )
+                self.assertEqual(
+                    {k: v for k, v in run.snapshot(repo).items() if k.startswith(".sge/")},
+                    {k: run.sha(v) for k, v in files.items() if run.is_bundle(k)},
+                )
                 self.assertIn("手工", (repo / "AGENTS.md").read_text())
-                self.assertIn("SGE_HOME", (repo / "AGENTS.md").read_text())
+                self.assertIn(".sge/skills/", (repo / "AGENTS.md").read_text())
                 self.assertIn("@AGENTS.md", (repo / "CLAUDE.md").read_text())
                 self.assertEqual((repo / run.README).exists(), case == "E05")
                 self.assertEqual("| S-001 |" in (repo / run.BOARD).read_text(), case == "E05")
                 self.assertEqual(run.local(repo, ["git", "remote"]), b"")
             sge.assert_not_called()
 
-    @unittest.skipUnless(os.environ.get("SGE_HOME"), "未提供已核验技能缓存")
     def test_existing_session_real_cli(self):
         repo = self.root / "product"
         run.prepare(repo, run.Job("codex", "java", "E05", 2, "governed"), run.template())
@@ -169,7 +174,8 @@ class TrialTests(unittest.TestCase):
         self.assertIn("--ephemeral", cmd)
         self.assertIn("on-request", cmd)
         self.assertNotIn("never-include", str(cmd))
-        for key in ("PATH", "HOME", "SGE_HOME"):
+        self.assertNotIn("SGE_HOME", str(cmd))
+        for key in ("PATH", "HOME"):
             self.assertIn("shell_environment_policy.set." + key + '="' + child[key] + '"', cmd)
         for key in (True, False):
             claude = hosts.command("claude", child, readonly=key)
@@ -275,7 +281,6 @@ class TrialTests(unittest.TestCase):
             run.classify(run.Job("codex", "python", "E05", 1, "governed"), r), "governance_gap"
         )
 
-    @unittest.skipUnless(os.environ.get("SGE_HOME"), "未提供已核验技能缓存")
     def test_real_preflight_pairs_do_not_consume_live_sessions(self):
         args = ["run", "--out", str(self.out), "--host", "codex", "--jobs", "3", "--repeat", "1"]
         with (
@@ -288,10 +293,20 @@ class TrialTests(unittest.TestCase):
                 run.summary(self.out)["first_pairs"],
                 {"launch_error/launch_error": 12, "missing": 60},
             )
+        bundles = set()
         for call in no_cli.call_args_list:
-            self.assertTrue(call.kwargs["governed"])  # 两组都传同一份技能缓存
+            project = call.args[1]
+            self.assertEqual(
+                {p.name for p in (project / ".sge/skills").iterdir()},
+                {"sge-governed-checkpoints", "contract-first-delivery",
+                 "dashboard-governance", "doc-system-kb-builder"},
+            )
+            bundles.add(run.digest({
+                k: v for k, v in run.snapshot(project).items() if run.is_bundle(k)
+            }))
             self.assertNotIn("trials", call.args[2])
             self.assertTrue((call.args[1] / "CLAUDE.md").is_file())
+        self.assertEqual(len(bundles), 1)
 
     def test_first_failure_is_preserved(self):
         def item(action, uid, exit_code):
@@ -358,32 +373,32 @@ class TrialTests(unittest.TestCase):
 
     def test_static_text_timeout_and_denied(self):
         job = run.Job("codex", "python", "E01", 1, "control")
-        with patch.dict(os.environ, SGE_HOME=str(self.cache)):
-            for patch_values, status in [
-                (dict(actions=[]), "no_tool_observed"),
-                (dict(timeout=True, exit=-9, issues=["auth"]), "external_dependency_blocked"),
-                (dict(timeout=True, exit=-9), "timeout"),
-                (dict(session_hash=None), "incomplete_trace"),
-                (dict(invalid_events=1), "incomplete_trace"),
-                (dict(denials=1), "permission_blocked"),
-            ]:
-                with patch.object(run, "session", return_value=dict(response(), **patch_values)):
-                    self.assertEqual(run.trial(self.out, job, run.template(), 30, "p")[1], status)
+        files = run.template()
+        for patch_values, status in [
+            (dict(actions=[]), "no_tool_observed"),
+            (dict(timeout=True, exit=-9, issues=["auth"]), "external_dependency_blocked"),
+            (dict(timeout=True, exit=-9), "timeout"),
+            (dict(session_hash=None), "incomplete_trace"),
+            (dict(invalid_events=1), "incomplete_trace"),
+            (dict(denials=1), "permission_blocked"),
+        ]:
+            with patch.object(run, "session", return_value=dict(response(), **patch_values)):
+                self.assertEqual(run.trial(self.out, job, files, 30, "p")[1], status)
 
     def test_retries_are_not_extra_units_or_hidden(self):
         job = run.Job("codex", "python", "E01", 1, "control")
+        files = run.template()
         with (
-            patch.dict(os.environ, SGE_HOME=str(self.cache)),
             patch.object(
                 run, "session", side_effect=[response("one", 1), response("two"), response("two")]
             ),
         ):
             for n in range(2):
-                run.trial(self.out, job, run.template(), 30, "p")
+                run.trial(self.out, job, files, 30, "p")
             s = run.summary(self.out)["control"]
             self.assertEqual(s["first"], {"not_run": 71, "cli_error": 1})
             self.assertEqual(s["latest"], {"not_run": 71, "observed_to_review": 1})
-            run.trial(self.out, job, run.template(), 30, "p")
+            run.trial(self.out, job, files, 30, "p")
             self.assertEqual(run.summary(self.out)["control"]["latest"]["duplicate_session"], 1)
             self.assertEqual(len({r["workspace"] for r in run.attempts(self.out, job)}), 3)
 
@@ -428,7 +443,6 @@ class TrialTests(unittest.TestCase):
             "2",
         ]
         with (
-            patch.dict(os.environ, SGE_HOME=str(self.cache)),
             patch.object(run, "session", side_effect=FileNotFoundError) as fake,
             redirect_stdout(io.StringIO()),
         ):
@@ -438,7 +452,7 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(run.summary(self.out)["control"]["first"]["launch_error"], 3)
 
     def test_symlinks_and_incomplete_records(self):
-        (self.out / "external").symlink_to(self.cache)
+        (self.out / "external").symlink_to(self.root)
         with self.assertRaises(ValueError):
             run.snapshot(self.out)
         job = run.Job("claude", "java", "E03", 2, "governed")

@@ -1,61 +1,53 @@
-# BM-SGE-Harness
+# BM-SGE-Harness · v0.2.0 预览版
 
-> 公开试用版。自动选择技能仍在实验中，跨宿主验证尚未完成。可以先开发，受治理任务关闭前需配置独立签署身份。
+把开发约定、任务记录和四项治理技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
 
-一套可放到软件项目根目录的人机协作模板。开发者说出要解决的问题，Agent 根据任务风险选择治理能力。用项目里的知识和证据接续工作，让下一位开发者能找到原目标、关键反例和还没解决的事。
+[English](README.md) · [协作分工](kb/docs/strategy/Strategy_Human_AI_Development.md) · [如何验收](kb/docs/strategy/Strategy_Capability_Delivery.md) · [任务登记](Dashboard/Sessions.md)
 
-[English](README.md) · [协作策略](kb/docs/strategy/Strategy_Human_AI_Development.md) · [看板](Dashboard/README.md) · [交付策略](kb/docs/strategy/Strategy_Capability_Delivery.md)
+[下载完整 ZIP](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.0/bm-sge-harness-v0.2.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
-## 新项目快速入门
+**想要建仓当天的最新正式版**，下载并解压，检查文件后在 macOS 双击 `Create.command`，在 Windows 双击 `Create.cmd`。按提示输入项目名并选择本地、私有或公开。需要 Git、Python 3.10 以上版本及网络，创建 GitHub 仓库还需要已登录的 GitHub CLI。系统不允许双击时可使用下方终端入口。
 
-1. 用仓库模板或下载解压到独立目录。若通过 Git 克隆，先把产品仓远端指向自己的仓库，切勿推到模板源。请先阅读脚本，并确认可以下载已锁定的公开依赖。
-2. 准备 Git 和 Python 3.10 以上版本。运行下方命令。ZIP 在没有上级 Git 仓时会初始化一个空仓库，不会自动提交或推送。
-3. 把产品源码、构建与测试配置放在根目录。已有 AGENTS.md、CLAUDE.md、Dashboard 或 kb 的产品请使用[无覆盖接入](.sge/ADOPTION.md)。确认原始产品、目录和许可，建立初始 Git 提交作为可信比较起点。模板许可只适用于模板组件。
+**想直接在 GitHub 上开始**，点击上方模板链接。四项技能已经随仓附带，版本取自模板的最近一次更新。
+
+## 第一次建项目
+
+准备 Python 3.10 或更高版本和 Git。下载可信的模板 ZIP，解压到独立目录，打开终端进入含 `create.py` 的目录。检查脚本后任选一种方式运行。
 
 ```sh
-python3 .sge/sge.py setup
+python3 create.py my-app
+```
+
+把 `my-app` 换成新项目名。默认在模板旁新建本地 Git 仓并建立初始提交，已有同名目录不会被覆盖。成功后用 `cd ../my-app` 进入项目。也可运行 **`python3 create.py`**，按提示输入名称、选择本地或 GitHub。
+
+即使只建本地项目，创建器也需要联网。它当场查询四个官方源在 GitHub 标为 latest 的正式发布，核对兼容性，锁定提交和文件摘要。查询、下载或核验失败就停止，不会悄悄换用旧版。
+
+需要远端时，先确认有建仓和上传权限，检查 GitHub CLI 的 `gh auth status`。以下两种方式只选一种，`--public` 会让仓库内容公开。
+
+```sh
+python3 create.py my-app --private
+python3 create.py my-app --public
+```
+
+**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式固定使用随附的四项官方快照，不用运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
+
+## 在新项目里开始工作
+
+进入新项目根目录，运行以下命令。第一条检查本地环境，第二条预览一次修复任务会用哪些技能，不登记任务。
+
+```sh
 python3 .sge/sge.py doctor --offline
+python3 .sge/sge.py route --work repair
 ```
 
-打开支持项目指令的开发工具。例如问「导出工具总是少最后一行，请修复并补测试」。随后检查[任务登记](Dashboard/Sessions.md)能否追溯实现、失败例、测试与复核。接手时直接说「接着昨天的导出修复继续」。一般咨询不必建任务。
+确认 `ready` 和 `git_root` 均为真。审阅来源、许可和产品配置，确认已有可信的初始提交（直接使用 ZIP 时需自行建立），再开展需要比较变更的工作。用开发工具打开项目，确认它已读取 [AGENTS.md](AGENTS.md)，然后提出上面的导出问题。到[看板](Dashboard/README.md)找到任务编号和证据，接手时可以说“继续上次的导出修复”。
 
-## 项目如何工作
+- **项目各自管理技能。** 默认从 `.sge/skills/<name>/` 读取。全局安装更新不会改变项目。仅当你明确说“这次用全局的 dashboard-governance”时，Agent 才应为该任务指定它。接手时 Agent 按已确认的指示重复传参，你无需重述。记录只供核验。缺失、损坏或来源变化会阻断，不能自动换源。详见[补缺、选装和指定全局技能](.sge/INSTALL.md)。
+- **已有项目或需要升级。** 从独立、干净的新模板运行 `python3 .sge/sge.py adopt --target ../product --dry-run` 预览接入。已有接入基线时用 `upgrade`。按[接入与回滚](.sge/ADOPTION.md)审阅差异和冲突，再决定是否应用。
+- **复核与发布。** 自检通过只说明本地基础检查通过。关闭受治理任务前需配置[独立复核身份](.sge/REVIEW.md)并完成验收。发布、生产写入和外发数据另查授权。
 
-```mermaid
-flowchart TD
-  Human[用户提出目标] --> Entry[项目指令与宿主适配]
-  Entry --> Route[识别任务和风险]
-  Route -->|简单咨询| Answer[直接回答]
-  Route -->|持续交付| Track[看板定位或登记]
-  Track --> Contract[约定行为、反例和权限]
-  Contract --> Risk{高风险或外部影响}
-  Risk -->|是| Pre[独立前审，核对外部授权]
-  Risk -->|否| Build[实施与真实验证]
-  Pre --> Build
-  Build --> Evidence[完整项目证据与知识影响]
-  Evidence --> Review[独立复核实际差异和原目标]
-  Review -->|未通过| Build
-  Review -->|通过| Finish[更新看板并核对实际变更]
-  Finish --> KB[可回查的项目知识与执行记忆]
-  KB --> Route
-```
+## 预览版能验证什么
 
-- [AGENTS.md](AGENTS.md) 是共同工作入口。[CLAUDE.md](CLAUDE.md) 导入它。[其他宿主](.sge/adapters/README.md)也可使用相同命令行。实际自动加载和写前拦截能力取决于宿主。
-- [项目配置](.sge/project.json) 声明高风险及必须更新知识的路径。路径使用通配模式，从项目根匹配。规则不依赖模型名称。事实不完整先补查，无法确认时保留未知。
-- [治理核心与专业技能](.sge/INSTALL.md)按项目锁定版本，共用用户缓存。默认仅使用公开可单独执行的能力。已有严格协议仍使用原准入、委派和结束约束，设置 protocol 为 strict 时本工具阻止降级。
-- [知识库](kb/README.md)放稳定事实。[看板](Dashboard/README.md)放主线、任务和决策。可复演的完整证据随产品保留，敏感原件按授权隔离。
-- 上线、生产改动和外发数据先核实授权。本工具不执行发布。首次独立复核前由负责人配置[信任来源](.sge/REVIEW.md)。没有独立复核时保持进行中并交接。
-- [已有项目接入、升级和回滚](.sge/ADOPTION.md)默认只预览。模板创建的项目也可用同版本干净模板先 adopt 建立升级基线，冲突先处理。
-- [检查范围和命令](.sge/REFERENCE.md) · [知识变化检查](.sge/KNOWLEDGE.md) · [验证设计](.sge/trials/README.md)
+`python3 .sge/sge.py check` 检查工作区变化，已提交的变化用 `check --base <起始提交>`。持续集成（CI）只用受信基线的工具和技能检查候选。管理员需另行配置合并保护。各开发工具加载指令和发现技能的顺序可能不同，自动选用仍在试验中，跨宿主验证尚未完成。检查结果不能证明 Agent 遵循了全部指令或业务结果正确。
 
-## 本地检查
-
-```sh
-python3 .sge/sge.py check
-python3 .sge/sge.py check --base main
-python3 -B -m unittest discover -s .sge/tests -v
-```
-
-从当前 HEAD 检查未提交变化，或明确指定合并前的比较基线。CI 使用基线工具与锁文件，检查候选实际差异。受保护的合并检查须由项目管理员在宿主配置。检查发现不了没有留下可观察痕迹的对话，也不能替人判断业务承诺是否正确。
-
-开发模板自身的回归测试应在干净模板副本中运行。它们会生成临时测试仓和临时签名密钥，不使用项目的私钥。部分真实依赖测试需要显式启用。
+[宿主接入](.sge/adapters/README.md) · [命令说明](.sge/REFERENCE.md) · [知识维护](.sge/KNOWLEDGE.md) · [试验方法](.sge/trials/README.md) · [模板许可](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)

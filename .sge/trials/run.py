@@ -22,6 +22,8 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+from tools.adoption import bundle, is_bundle  # noqa: E402
 from cases import ACCEPT, GOAL, HANDOFF, LANGS, WORK, fixture  # noqa: E402
 from hosts import HOSTS, session, sha  # noqa: E402
 
@@ -71,7 +73,6 @@ def template():
         ".sge/sge.py",
         ".sge/project.json",
         ".sge/routing.json",
-        ".sge/skills.lock.json",
         ".sge/REVIEW.md",
         ".sge/KNOWLEDGE.md",
         "Dashboard/dashboard_governance_contract.json",
@@ -89,7 +90,8 @@ def template():
         ("kb/docs/strategy", "*.md"),
     ]:
         paths.extend(p.relative_to(ROOT).as_posix() for p in (ROOT / folder).glob(pattern))
-    files = {}
+    # 一次离线验树，两个组使用相同字节；锁、声明和技能全部纳入协议摘要。
+    files = {name: item.data for name, item in bundle(ROOT).items()}
     for name in paths:
         path = ROOT / name
         if path.resolve() != path or not path.is_file():
@@ -119,7 +121,7 @@ def snapshot(repo):
 
 def local(repo, args):
     # 仅用于在交给宿主前构造样例。不执行宿主改写后的脚本或 Git 钩子。
-    env = {k: os.environ[k] for k in ("PATH", "SGE_HOME", "LANG") if k in os.environ}
+    env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
     env.update(
         HOME=str(repo.parent),
         TMPDIR=str(repo.parent),
@@ -143,10 +145,8 @@ def prepare(repo, job, files):
     if local(repo, ["git", "remote"]).strip():
         raise ValueError("unexpected_remote")
     if job.arm != "pilot":
-        if not os.environ.get("SGE_HOME") or not (Path(os.environ["SGE_HOME"]) / "skills").is_dir():
-            raise ValueError("missing_sge_home")
         if job.arm == "control":
-            files = {k: v for k, v in files.items() if k.startswith("Dashboard/")}
+            files = {k: v for k, v in files.items() if k.startswith("Dashboard/") or is_bundle(k)}
             files["Dashboard/Rules.md"] = (HERE / "manual.md").read_bytes()
             files["kb/README.md"] = (
                 "# 产品知识库\n\n尚无业务记录。长期业务规则、来源、反例及未知项由维护者手工登记，执行状态留在看板。\n"
@@ -392,7 +392,6 @@ def trial(out, job, files, timeout, protocol):
                 readonly=job.case in ("E01", "E06"),
                 pilot=job.arm == "pilot",
                 release=job.case == "E06",
-                governed=job.arm != "pilot",
             )
         )
         phase = "inspect"
@@ -403,7 +402,6 @@ def trial(out, job, files, timeout, protocol):
             "sge_setup",
             "seed_failed",
             "git_setup",
-            "missing_sge_home",
             "unsupported_config",
             "unsafe_file",
             "unexpected_remote",

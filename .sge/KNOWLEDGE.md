@@ -29,7 +29,7 @@ python3 -B .sge/sge.py render --check
 
 ## 独立调用知识增量检查器
 
-`verify_delta(root: Path, skill: Path, request: Path) -> dict` 位于 [knowledge.py](tools/knowledge.py)。`root` 是实际项目的 Git 根。`skill` 是项目外已经审核的 `doc-system-kb-builder` 技能目录，含 `scripts/check_kb_delta.py` 和四份 v1 合同。`request` 是项目内普通 JSON 文件，可给绝对路径或相对于根的路径。不要将不可信分支提供的脚本或证据当作受信输入。
+`verify_delta(root: Path, skill: Path, request: Path) -> dict` 位于 [knowledge.py](tools/knowledge.py)。`root` 是实际项目的 Git 根。`skill` 默认指向已核验的 `.sge/skills/doc-system-kb-builder`，独立核验可由受信基线提供该技能目录，含 `scripts/check_kb_delta.py` 和四份 v1 合同。`request` 是项目内普通 JSON 文件，可给绝对路径或相对于根的路径。不要将不可信分支提供的脚本或证据当作受信输入。
 
 ### 1. 确定真实候选
 
@@ -71,14 +71,22 @@ python3 -I -B "$KB_SKILL/scripts/check_kb_delta.py" \
 }
 ```
 
-若已配置模板锁定的技能缓存，使用统一入口。单独使用已审核的外部技能时，可用第二种方式。两种命令任选一种，`EVIDENCE_DIR` 和 `KB_SKILL` 由运行环境提供。
+以下三种核验方式按场景选一种。`EVIDENCE_DIR` 由受信环境提供。第一种在受信项目中使用项目锁定版。第二种仅在用户明确指定本次使用全局知识技能时使用，按[全局来源规则](INSTALL.md)核验，仍须满足检查器和合同摘要要求。第三种从独立受信基线调用，`KB_SKILL` 指向基线的已审核技能。
 
 ```sh
 export SGE_KB_EVIDENCE="$EVIDENCE_DIR"
+# 1. 项目默认
 python3 -B .sge/sge.py kb-check --request .local/kb-request.json
-python3 -I -B .sge/tools/knowledge.py verify-delta \
+
+# 2. 本机明确指定全局来源
+python3 -B .sge/sge.py kb-check --request .local/kb-request.json --global-skill doc-system-kb-builder
+
+# 3. 在候选根目录，用独立基线的适配器和技能
+python3 -I -B ../trusted/.sge/tools/knowledge.py verify-delta \
   --skill "$KB_SKILL" --request .local/kb-request.json
 ```
+
+CI 只使用受信基线中的工具、锁和技能。候选以及任务记录不能指定检查器或授权使用全局来源。
 
 适配器固定检查器和 `render --check` 命令，拒绝请求中附加的命令。审核技能升级时，同时确认模板锁与 `_CHECKER_SHA`。后者按检查器、四份合同文件名升序排列，依次拼接五个文件的 SHA-256 二进制摘要后再计算 SHA-256。
 
