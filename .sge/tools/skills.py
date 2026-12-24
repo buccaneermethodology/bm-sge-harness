@@ -27,10 +27,11 @@ CORE = (
 )
 # 旧版 --extra 和 optional_skills 仍接受这两个名称。现在均随仓提供。
 EXTRAS = ("pdi", "llm-artifact-evaluator")
-BUNDLED = CORE + EXTRAS
+REVIEW = "review-heuristics"
+BUNDLED = CORE + EXTRAS + (REVIEW,)
 # 只使用经过核验的完整锁。
 _TRUSTED_LOCKS = {
-    "1fcffb1cfe3884aebdda2dc7fd82897140d3cfb7804809ccdaf997f306c99197",
+    "06784ab7a01af40cc61048f4716ef09f6beda641a03b0b572370a83d94c44b02",
 }
 _MAX_DOWNLOAD = 16 << 20
 _MAX_TREE = 64 << 20
@@ -216,11 +217,13 @@ def _install(path: Path, pin: dict):
                     raise
 
 
-def resolve(root: Path, *, install=False, offline=False, extras=()) -> dict[str, Path]:
-    """校验全部随附技能。只在显式安装且联网时补缺。"""
+def resolve(
+    root: Path, *, install=False, offline=False, extras=(), allow_missing_review=False
+) -> dict[str, Path]:
+    """严格校验所有已部署技能。仅可选审查初选允许整个方法包未部署。"""
     try:
-        if type(install) is not bool or type(offline) is not bool:
-            raise ValueError("install 和 offline 必须是布尔值")
+        if any(type(flag) is not bool for flag in (install, offline, allow_missing_review)):
+            raise ValueError("install、offline 和 allow_missing_review 必须是布尔值")
         pins = _read_lock(Path(root))
         selected = {extras} if isinstance(extras, str) else set(extras)
         if not selected <= set(EXTRAS):
@@ -233,6 +236,8 @@ def resolve(root: Path, *, install=False, offline=False, extras=()) -> dict[str,
             path = local / name
             if _exists(path):
                 _verify(path, pin)
+            elif name == REVIEW and allow_missing_review and not install:
+                continue
             else:
                 missing.append(name)
             result[name] = path

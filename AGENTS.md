@@ -19,6 +19,8 @@ python3 .sge/sge.py start --work repair --builder developer \
 - **仅用户明确指定本任务用全局版时**，在 `route` 或 `start` 加 `--global-skill 名称`，多个名称逐项重复。若先预判，登记时再次传入。只读用户信任的 `AGENT_SKILLS_ROOT`，未设置时用 `~/.codex/skills`，核对声明名及所需脚本。其余技能和新任务仍用项目版。禁止写成项目默认，禁止从候选配置取得信任根。
 - 保留来源类型、名称和摘要，不把私人路径、令牌或密钥写入任务或公开材料。同一任务的 `resume`、`note`、`admit`、`prepare`、`finish` 均由 Agent 按已确认的用户指示重复传入原有全部 `--global-skill NAME`，用户无需重复点名。任务记录仅供比对，不得单独作为授权。明确指定全局知识技能时，`kb-check` 加 `--global-skill doc-system-kb-builder`。缺失、污染、名称不符或摘要变化就停止相关操作并报告，禁止自动回退、重写记录或绕过检查。CI 只用受信基线的工具、锁和技能，不执行候选或个人提供的检查器。
 
+- 如设计、独立语义审查或验证涉及用户行为、状态变化、结果有效性，分别按需加入 `--review-target behavior`、`state`、`result`。明确必用时加 `--heuristics required`。按[审查任务卡](.sge/REFERENCE.md#审查任务卡)向对应角色交接首次摘要，优先交给独立语义审查者。接收和交回时执行 `review-card`，恢复时用原选择复验。仅在 `ready` 时读取所选项目入口，禁止绕过项目锁或改用全局审查启发式。
+
 ## 实施与交付
 
 高风险或外部任务先固定正确预期和反例，按[复核说明](.sge/REVIEW.md)完成独立前审和 `admit` 再改。外部动作另核实具体授权。授权内持续实施和测试，修复先复现再用同一案例回归。保留真实入口、输入、预期、实际结果和可执行测试。

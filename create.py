@@ -21,7 +21,7 @@ CORE = {
     "contract-first-delivery",
     "doc-system-kb-builder",
 }
-BUNDLED = CORE | {"pdi", "llm-artifact-evaluator"}
+BUNDLED = CORE | {"pdi", "llm-artifact-evaluator", "review-heuristics"}
 REQUIRED = {
     HASHES,
     MANIFEST,
@@ -209,7 +209,7 @@ except (ValueError, OSError, KeyError) as exc:
         isinstance(versions, dict)
         and versions.keys() == BUNDLED
         and all(isinstance(v, str) and v.strip() for v in versions.values()),
-        "未取得六项技能的完整版本",
+        "未取得七项技能的完整版本",
     )
     return check_stage(stage), versions
 
@@ -223,18 +223,19 @@ def check_stage(stage):
     require(
         doctor.get("ready") is True
         and doctor.get("skills") == {k: str(v) for k, v in paths.items()},
-        "六项项目技能自检失败",
+        "七项项目技能自检失败",
     )
-    for work, expected in (
-        ("repair", CORE),
-        ("pdi", CORE | {"pdi"}),
-        ("evaluation", CORE | {"llm-artifact-evaluator"}),
+    for args, expected in (
+        (("repair",), CORE),
+        (("pdi",), CORE | {"pdi"}),
+        (("evaluation",), CORE | {"llm-artifact-evaluator"}),
+        (("repair", "--review-target", "behavior"), CORE | {"review-heuristics"}),
     ):
-        route = _run(stage, ".sge/sge.py", "route", "--work", work)
+        route = _run(stage, ".sge/sge.py", "route", "--work", *args)
         require(
             route.get("register") is True
             and route.get("entries") == {k: str(paths[k] / "SKILL.md") for k in expected},
-            f"{work} 任务分类或技能来源不符",
+            f"{' '.join(args)} 任务分类或技能来源不符",
         )
     require(files(stage) == names, "自检改变了模板文件清单")
     verify_hashes(stage, names)
@@ -430,7 +431,7 @@ def create(name, visibility, ssh=False, interactive=False):
             (stage / n).parent.mkdir(parents=True, exist_ok=True)
             copy_file(ROOT / n, stage / n)
         verify_source(stage, names)
-        print("正在查询六项技能的最新正式版本并检查兼容性…", flush=True)
+        print("正在查询七项技能的最新正式版本并检查兼容性…", flush=True)
         names, versions = check_and_refresh(stage)
         git(stage, "init", "-q", "--template=", "-b", "main")
         git(

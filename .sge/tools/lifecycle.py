@@ -3,7 +3,7 @@
 import fnmatch
 import re
 from pathlib import Path
-from . import board, changes, reviews, routing
+from . import board, changes, reviews, routing, review_cards
 from .common import digest, encoded, load, require, safe, script, write
 
 
@@ -136,7 +136,9 @@ def start(project, skills, source, args, route):
         pre=pre,
         baseline=changes.baseline(project),
     )
+    cards = review_cards.prepare(record)
     board.add(project, lines, record)
+    review_cards.save(board.batch(project, sid), cards)
     _, rows, _ = board.read(project, skills, source)
     require(rows[sid][1][3] == "doing", "registration_readback_failed")
     return dict(
@@ -144,6 +146,7 @@ def start(project, skills, source, args, route):
         route=route,
         entries=routing.entries(route, skills),
         batch=str(board.batch(project, sid).relative_to(project)),
+        review_cards=record.get("review_cards", {}),
         existing_changes=sorted(record["baseline"]["existing"]),
         status="pending_pre_review" if pre else "implementation",
         next="prepare --phase pre then independent signature and admit"
@@ -191,7 +194,15 @@ def active(project, source, skills, config, args, identities):
     if requested:
         require(all(identities.get(k) == recorded[k] for k in requested), "global_skill_drift")
         board.validate(project, skills, source)
+    if args.command in ("resume", "review-card") and (dest / "start.json.sig").exists():
+        reviews.verify(project, dest / "start.json", record["builder"], "SGE_BUILDERS")
+    review_cards.verify(project, source, dest, record, skills, identities)
+    if args.command == "review-card":
+        require(record["rules"] == rule_hash(source), "review_rules_changed")
+        return review_cards.receive(record, args)
     if args.command == "resume":
+        if record.get("review_cards"):
+            require(record["rules"] == rule_hash(source), "review_rules_changed")
         return dict(
             id=sid,
             goal=record["goal"],
@@ -199,6 +210,7 @@ def active(project, source, skills, config, args, identities):
             scope=record["scope"],
             route=record["route"],
             state=row[3],
+            review_cards=record.get("review_cards", {}),
             entries=routing.entries(record["route"], skills),
             next=row[6],
             evidence=sorted(reviews.hashes(dest)),

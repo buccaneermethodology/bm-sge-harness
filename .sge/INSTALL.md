@@ -1,4 +1,4 @@
-# 六项技能开发版 · 项目技能使用指南
+# 七项技能开发版 · 项目技能使用指南
 
 ## 选一种起点
 
@@ -6,11 +6,11 @@
 
 | 想做什么 | 从哪里开始 | 使用的版本 |
 | --- | --- | --- |
-| 新建项目，取当前正式版 | 下载并解压模板，在模板根运行 `python3 create.py my-app`。省略名称可交互选择 | 建仓时联网查询六个官方仓库的 GitHub latest 正式发布。锁定提交和目录摘要。无法取到或不兼容就停止，不降级 |
-| 沿用随包版本 | 克隆 GitHub **Use this template** 创建的仓库，或直接用完整 ZIP | 按实际模板提交或压缩包使用随附的固定快照。当前源码含六项，旧版 v0.2.1 ZIP 默认四项。ZIP 尚无 Git 仓时，在其他仓库之外运行 `python3 .sge/sge.py setup --offline` 初始化 |
+| 新建项目，取当前正式版 | 下载并解压模板，在模板根运行 `python3 create.py my-app`。省略名称可交互选择 | 建仓时联网查询七个官方仓库的 GitHub latest 正式发布。锁定提交和目录摘要。无法取到或不兼容就停止，不降级 |
+| 沿用随包版本 | 克隆 GitHub **Use this template** 创建的仓库，或直接用完整 ZIP | 按实际模板提交或压缩包使用随附的固定快照。当前源码含七项，旧版 v0.2.1 ZIP 默认四项。ZIP 尚无 Git 仓时，在其他仓库之外运行 `python3 .sge/sge.py setup --offline` 初始化 |
 | 接入已有项目 | 用独立、干净的模板预览 `python3 .sge/sge.py adopt --target ../product --dry-run` | 审阅模板差异、项目定制和冲突后再应用 |
 
-创建器默认只建本地，无需 `gh`，仍需联网取六项技能。新项目在模板旁，不覆盖同名目录。成功后用 `cd ../my-app` 进入项目。流程图与恢复步骤见[中文说明](../README.zh-CN.md)或 [English guide](../README.md)。
+创建器默认只建本地，无需 `gh`，仍需联网取七项技能。新项目在模板旁，不覆盖同名目录。成功后用 `cd ../my-app` 进入项目。流程图与恢复步骤见[中文说明](../README.zh-CN.md)或 [English guide](../README.md)。
 
 ### 同时创建 GitHub 仓库
 
@@ -20,7 +20,7 @@
 - 默认沿用 `gh` 的 `git_protocol`。HTTPS 另需 `workflow`。可加 `--ssh` 使用已有的可信 SSH，须核实为同一账号，建仓 API 权限仍不可少。
 - 交互预检失败可选 `1` 只建本地、选 `2` 改用 SSH 复查，或回车退出。非交互预检失败返回非零，尚未创建项目。
 
-通过后取六项技能、建立本地初始提交。建仓前再核对账号，只建仓一次。确认所有者、仓库名、可见性和空仓状态后才推送。再次核实仓库身份，确认远端 `main` 完整 SHA 与本地首次提交一致，才报告成功。
+通过后取七项技能、建立本地初始提交。建仓前再核对账号，只建仓一次。确认所有者、仓库名、可见性和空仓状态后才推送。再次核实仓库身份，确认远端 `main` 完整 SHA 与本地首次提交一致，才报告成功。
 
 失败不会自动重试写入、删除项目或扩权。已有本地提交就保留。建仓结果不明或同名时先确认仓库归属，推送失败先查远端是否收到提交，回读不明时只核对、不重推。不要直接重建。
 
@@ -38,12 +38,13 @@
 | `doc-system-kb-builder` | 核验知识变化 |
 | `pdi` | 复核问题并推动改进 |
 | `llm-artifact-evaluator` | 评估结构化产物 |
+| `review-heuristics` | 按审查对象交给设计、独立语义审查和验证人员，见[审查任务卡](REFERENCE.md#审查任务卡) |
 
 ### 补缺与旧参数
 
 只在缺少锁定内容且允许下载时运行 `python3 .sge/sge.py setup`。它按锁补缺，不查询新版。离线模式不会下载。已存在的内容被改写、混入额外文件或链接时，停止使用并保留现场。从可信来源恢复匹配的完整目录及权限，再离线自检，不要修改锁来迁就损坏内容。在技能目录之外保存日志和缓存。
 
-六项全部随附。只有工作类型包含 `pdi` 或 `evaluation`，才会在四项治理技能之外选用对应专项技能。组合任务可以同时选用两项。检查本机项目副本和任务选择可运行以下命令。
+七项全部随附。只有工作类型包含 `pdi` 或 `evaluation`，才会在四项治理技能之外选用对应专项技能。组合任务可以同时选用两项。检查本机项目副本和任务选择可运行以下命令。
 
 ```sh
 python3 .sge/sge.py doctor --offline
@@ -51,7 +52,7 @@ python3 .sge/sge.py route --work repair
 python3 .sge/sge.py route --work pdi evaluation
 ```
 
-旧版的 `setup` 和 `doctor` 参数 `--extra pdi`、`--extra llm-artifact-evaluator` 继续兼容。[项目配置](project.json)中的 `optional_skills` 保留给旧配置，默认空列表也会安装并核验六项。不能通过删除目录关闭某项。已有选装目录的核对和回滚见[迁移说明](ADOPTION.md#从四项默认技能迁移到六项)。
+旧版的 `setup` 和 `doctor` 参数 `--extra pdi`、`--extra llm-artifact-evaluator` 继续兼容。[项目配置](project.json)中的 `optional_skills` 保留给旧配置，默认空列表也会安装并核验七项。不能通过删除目录关闭某项。已有选装目录的核对和回滚见[迁移说明](ADOPTION.md#从四项默认技能迁移到七项)。
 
 产物评估器的实际入口可用 `python3 -E -s -B .sge/skills/llm-artifact-evaluator/scripts/evaluate_artifacts.py --help` 查看。请自行准备案例输入，发行仓示例目录不在技能快照中。保留 `-B` 可避免导入相邻模块时在受校验目录生成字节码。
 

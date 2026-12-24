@@ -12,7 +12,7 @@ import sys
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
-from tools import board, lifecycle, routing, skills, knowledge, adoption  # noqa: E402
+from tools import board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
 from tools.common import call, load, safe, require, script  # noqa: E402
 
 
@@ -34,6 +34,8 @@ def parser():
         )
     for command in ["route", "start"]:
         p = cmds.add_parser(command)
+        p.add_argument("--review-target", choices=review_cards.TARGETS, action="append", default=[])
+        p.add_argument("--heuristics", choices=("required", "optional"), default="optional")
         p.add_argument("--work", nargs="+", required=True)
         p.add_argument("--high", action="store_true")
         p.add_argument("--external", action="store_true")
@@ -66,9 +68,13 @@ def parser():
     c = cmds.add_parser("check")
     c.add_argument("--ci", action="store_true", help="require explicit trusted base")
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
+    card = cmds.add_parser("review-card")
+    card.add_argument("--id", required=True)
+    card.add_argument("--role", choices=review_cards.ROLES, required=True)
+    card.add_argument("--expected-sha256", required=True)
     cmds.add_parser("render").add_argument("--check", action="store_true")
     cmds.add_parser("kb-check").add_argument("--request", type=Path, required=True)
-    for name in ("route", "start", "resume", "note", "prepare", "admit", "finish", "kb-check"):
+    for name in ("route", "start", "review-card", "resume", "note", "prepare", "admit", "finish", "kb-check"):
         cmds.choices[name].add_argument(
             "--global-skill",
             action="append",
@@ -102,10 +108,13 @@ def main(args):
     shared = skills.resolve(
         SOURCE,
         install=cmd == "setup",
+        allow_missing_review=cmd in ("route", "start", "review-card", "resume", "note", "prepare",
+                                     "admit", "finish", "check"),
         offline=getattr(args, "offline", True),
         extras=config["optional_skills"] + getattr(args, "extra", []),
     )
     overrides = getattr(args, "global_skill", [])
+    require(review_cards.NAME not in overrides, "review_requires_project_lock")
     if overrides:
         require(
             project == SOURCE and os.getenv("CI", "").lower() != "true",
@@ -126,6 +135,8 @@ def main(args):
             shared[routing.CONTRACT] / "examples/minimal-contract",
         )
         knowledge._checker(shared[routing.KB])
+        review_cards.verify_package(SOURCE, shared[review_cards.NAME],
+                                    skills._read_lock(SOURCE)[review_cards.NAME])
         # 评估器导入同目录的模块。保留已锁定的脚本目录，忽略环境路径和用户站点。
         evaluator = skills.script_path(
             shared, routing.SPECIALISTS["evaluation"], "evaluate_artifacts.py"
@@ -163,6 +174,7 @@ def main(args):
             args.external,
             load(args.facts) if args.facts else None,
         )
+        review_cards.choose(project, SOURCE, shared, result, args)
         require(set(overrides) <= set(result["skills"]), "unused_global_skill")
         result["skill_sources"] = {name: identities[name] for name in result["skills"]}
         if cmd == "route":

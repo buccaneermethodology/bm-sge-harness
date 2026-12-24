@@ -1,10 +1,10 @@
 # Third-party notices
 
-The MIT license in this repository covers the original template. Product code added later is outside its scope. The six bundled skills remain subject to their own notices. The references below point to the exact sources pinned in the [lock](skills.lock.json).
+The MIT license in this repository covers the original template. Product code added later is outside its scope. The seven bundled skills remain subject to their own notices. The references below point to the exact sources pinned in the [lock](skills.lock.json).
 
-## sge-governed-checkpoints v1.3.0
+## sge-governed-checkpoints v1.4.0
 
-[LICENSE](https://github.com/buccaneermethodology/bm-sge-governance/blob/461fed5871374ffd3363ccaecdff6892cae2bb70/LICENSE)
+[LICENSE](https://github.com/buccaneermethodology/bm-sge-governance/blob/8ea95a2415c2ed6ea9c4b46f971c1069073e6209/LICENSE)
 
     MIT License
 
@@ -139,6 +139,32 @@ The MIT license in this repository covers the original template. Product code ad
     MIT License
 
     Copyright (c) 2026 Buccaneer Methodology
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+## review-heuristics v1.0.0
+
+[LICENSE](https://github.com/buccaneermethodology/bm-review-heuristics/blob/f0682204d556d4eefc8615f5aab8a78a235c36ff/LICENSE)
+
+    MIT License
+
+    Copyright (c) 2026 buccaneermethodology
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal

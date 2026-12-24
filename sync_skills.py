@@ -154,7 +154,7 @@ def _prepare(root, baseline, before, updates, apply, report):
         # 仅显式应用才运行已核验来源的候选技能。不得以新锁自动批准新的知识检查器。
         create.check_stage(stage)
         require(_snapshot(stage, names) == after, "兼容性检查改变了候选内容")
-        report["validation"] += "，离线自检和修复、问题改进、评估路由通过"
+        report["validation"] += "，离线自检和修复、问题改进、评估、用户行为审查路由通过"
         units = [d for d in folders if any(n.startswith(d + "/") for n in changed)]
         units.extend(n for n in METADATA if n in changed)
         _install(root, stage, baseline, before, after, units)
@@ -190,7 +190,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--skill", choices=skills.BUNDLED, action="append", help="可重复指定技能")
-    group.add_argument("--all", action="store_true", help="选择全部六项")
+    group.add_argument("--all", action="store_true", help="选择全部七项")
     parser.add_argument("--apply", action="store_true", help="通过兼容性检查后写入所选更新")
     parser.add_argument("--json", action="store_true", help="以 JSON 输出完整提交号和变更清单")
     args = parser.parse_args(argv)

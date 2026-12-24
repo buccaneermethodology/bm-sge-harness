@@ -10,7 +10,7 @@ import shutil
 import tarfile
 import tempfile
 from . import knowledge, skills
-from .common import encoded, require, safe, write
+from .common import encoded, load, require, safe, write
 
 
 def _api(repo, suffix):
@@ -48,6 +48,28 @@ def _version(tag):
     return tuple(map(int, tag.removeprefix("v").split(".")))
 
 
+def _review_identity(path, tag):
+    """预览只读包内声明，不导入候选代码。应用时再经实际审查路由复验。"""
+    identity = load(path / "identity.json")
+    expected = {
+        "name": skills.REVIEW,
+        "contract_version": "v1",
+        "version": tag.removeprefix("v"),
+        "entry": f"{skills.REVIEW}/SKILL.md",
+    }
+    require(
+        isinstance(identity, dict) and all(identity.get(k) == v for k, v in expected.items()),
+        "审查启发式的名称、约定、版本或入口不符",
+    )
+    tree = identity.get("tree_digest")
+    require(
+        isinstance(tree, dict)
+        and tree.get("algorithm") == "sha256-sorted-json-rows-v1"
+        and tree.get("root") == f"{skills.REVIEW}/",
+        "审查启发式目录摘要约定不符",
+    )
+
+
 def _materialize(name, old, parent, notice, release=None):
     pin = _release(old) if release is None else dict(release)
     require(pin == dict(old, tag=pin["tag"], commit=pin["commit"]), "上游来源发生变化")
@@ -83,6 +105,8 @@ def _materialize(name, old, parent, notice, release=None):
         )
     if name == "doc-system-kb-builder":
         knowledge._checker(path)
+    if name == skills.REVIEW:
+        _review_identity(path, pin["tag"])
     pin["tree_sha256"] = skills.tree_hash(path)
     return pin
 

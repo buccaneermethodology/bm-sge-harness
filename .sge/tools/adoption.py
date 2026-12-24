@@ -130,7 +130,7 @@ def is_bundle(name):
 
 
 def bundle(root):
-    """只从当前受信工具验证过的项目目录取六项技能。绝不导入目标仓程序。"""
+    """只从当前受信工具验证过的项目目录取七项技能。绝不导入目标仓程序。"""
     resolved = skills.resolve(root, offline=True)
     files = {}
     for name in (LOCK, NOTICE):

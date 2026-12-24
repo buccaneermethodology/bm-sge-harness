@@ -1,0 +1,15 @@
+{
+  "name": "review-heuristics",
+  "contract_version": "v1",
+  "version": "1.0.0",
+  "entry": "review-heuristics/SKILL.md",
+  "tree_digest": {
+    "algorithm": "sha256-sorted-json-rows-v1",
+    "root": "review-heuristics/",
+    "rules": [
+      "只计算根内全部子目录和文件，含本文件，不含根本身。相对路径用 / 分隔，不带 ./ 或尾斜线。拒绝链接和特殊文件。",
+      "每个子目录生成 [相对路径, \"d\"]，每个普通文件生成 [相对路径, \"f\", 原始字节的 SHA-256 小写十六进制]。有执行位则把 f 换成 x。",
+      "把所有行按数组元素依次升序排序，序列化为无多余空白、不转义中文的 JSON 数组。对无 BOM 且无尾换行的 UTF-8 字节计算 SHA-256，取小写十六进制。"
+    ]
+  }
+}

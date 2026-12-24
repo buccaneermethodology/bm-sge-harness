@@ -1,14 +1,14 @@
-# BM-SGE-Harness · 六项技能开发版
+# BM-SGE-Harness · 七项技能开发版
 
-把开发约定、任务记录和六项技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
+把开发约定、任务记录和七项技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
 
 [English](README.md) · [协作分工](kb/docs/strategy/Strategy_Human_AI_Development.md) · [如何验收](kb/docs/strategy/Strategy_Capability_Delivery.md) · [任务登记](Dashboard/Sessions.md)
 
 [旧版 v0.2.1 ZIP，默认四项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.1/bm-sge-harness-v0.2.1.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
-**想要建仓当天的最新正式版**，请使用包含六项技能的当前源码或相应完整包。检查文件后在 macOS 双击 `Create.command`，在 Windows 双击 `Create.cmd`。按提示输入项目名并选择本地、私有或公开。需要 Git、Python 3.10 以上版本及网络，创建 GitHub 仓库还需要已登录的 GitHub CLI。系统不允许双击时可使用下方终端入口。
+**想要建仓当天的最新正式版**，请使用包含七项技能的当前源码或相应完整包。检查文件后在 macOS 双击 `Create.command`，在 Windows 双击 `Create.cmd`。按提示输入项目名并选择本地、私有或公开。需要 Git、Python 3.10 以上版本及网络，创建 GitHub 仓库还需要已登录的 GitHub CLI。系统不允许双击时可使用下方终端入口。
 
-**想直接在 GitHub 上开始**，点击上方模板链接。技能数量和版本取决于 GitHub 当前模板提交。需要六项时，请确认其中包含 `pdi` 和 `llm-artifact-evaluator`。
+**想直接在 GitHub 上开始**，点击上方模板链接。技能数量和版本取决于 GitHub 当前模板提交。需要七项时，请确认其中包含 `pdi`、`llm-artifact-evaluator` 和 `review-heuristics`。
 
 ## macOS 下载后打不开？
 
@@ -36,7 +36,7 @@ python3 create.py my-app --public      # 公开
 
 ```mermaid
 flowchart TD
-    A{建在哪里？} -->|仅本地| C[获取并核验六项技能]
+    A{建在哪里？} -->|仅本地| C[获取并核验七项技能]
     A -->|私有或公开| B{账号、权限、协议通过？}
     B -->|通过| C
     B -->|未通过| X[尚未创建，见下方选项]
@@ -56,7 +56,7 @@ flowchart TD
     I -->|否或不明| K
 ```
 
-**仅本地**无需 GitHub CLI（`gh`），仍要联网取六项技能的最新正式版，核验兼容性并锁定提交和摘要。失败就停止，不降级。项目建在模板旁，不覆盖同名目录。成功后运行 `cd ../my-app`。
+**仅本地**无需 GitHub CLI（`gh`），仍要联网取七项技能的最新正式版，核验兼容性并锁定提交和摘要。失败就停止，不降级。项目建在模板旁，不覆盖同名目录。成功后运行 `cd ../my-app`。
 
 **选 GitHub** 时，交互和命令行都会在取技能、建项目前检查 `gh` 在 GitHub.com 的登录账号、权限和 Git 协议。用 `gh auth status` 查看账号。私有仓需要 `repo`，公开仓也可用 `public_repo`。权限范围无法确认时会停止，某些细粒度令牌也会遇到这种情况。
 
@@ -64,7 +64,7 @@ flowchart TD
 - 已配置可信 SSH 时，可用 `python3 create.py my-app --private --ssh`（公开用 `--public`）。必须核实 SSH 登录的是同一账号，仍需上述建仓 API 权限。
 - **交互预检失败**时，按 `1` 只建本地，按 `2` 改用 SSH 重新检查，直接回车退出。非交互命令预检失败以非零状态退出，项目尚未创建。预检通过也可能被 GitHub 拒绝。
 
-**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。当前源码包含六项，上方 v0.2.1 ZIP 默认四项。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
+**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。当前源码包含七项，上方 v0.2.1 ZIP 默认四项。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
 
 ## 创建或上传中断怎么办？
 
@@ -111,12 +111,12 @@ python3 .sge/sge.py route --work repair
 
 ## 维护者如何检查和同步技能
 
-当前源码随附六项技能。已发布的 v0.2.1 ZIP 仍默认四项，GitHub 模板以远端实际提交为准。问题改进任务用 `--work pdi`，产物评估用 `--work evaluation`，普通修复仍选用四项治理技能。见[原选装项目迁移办法](.sge/ADOPTION.md#从四项默认技能迁移到六项)。
+当前源码随附七项技能，其中审查启发式按[审查对象和任务卡](.sge/REFERENCE.md#审查任务卡)选用。已发布的 v0.2.1 ZIP 仍默认四项，GitHub 模板以远端实际提交为准。问题改进任务用 `--work pdi`，产物评估用 `--work evaluation`，无专项审查对象的普通修复仍选用四项治理技能。见[原选装项目迁移办法](.sge/ADOPTION.md#从四项默认技能迁移到七项)。
 
 在独立的 Harness 模板仓库根目录运行 [sync_skills.py](sync_skills.py)。需要 Python 3.10 以上、Git 和访问 GitHub 公共接口的网络。默认不使用账号或令牌。
 
 ```sh
-# 查询六项的锁定版、最新正式版与提交。追加 --json 可保留完整结果。
+# 查询七项的锁定版、最新正式版与提交。追加 --json 可保留完整结果。
 python3 -I -B sync_skills.py
 
 # 预览一项或多项。使用 --all 可选择全部。
@@ -128,7 +128,7 @@ python3 -I -B sync_skills.py --skill pdi --skill llm-artifact-evaluator --apply
 
 - 查版只请求版本和提交，不下载技能。某项失败时仍报告其他项。返回码 0 表示操作成功，发现新版也可成功。查询或校验失败返回非零。
 - 预览和应用需要干净的模板 Git 仓库、空任务表和完整的模板清单。只处理选中且有新版的技能。预览在临时副本验证归档、名称、许可和目录摘要，列出变更文件，不运行下载的脚本。新标签必须高于锁定版本，同标签更换提交会被拒绝。
-- 应用会在临时副本运行候选技能的离线自检和三种任务分类。临时目录不提供操作系统隔离，请只在可信环境中执行。知识检查器及配套四份合同的内容变化会阻断刷新，须先按[独立审核要求](.sge/KNOWLEDGE.md)核准适配。许可变化也需单独审查。
+- 应用会在临时副本运行候选技能的离线自检和四种任务分类。临时目录不提供操作系统隔离，请只在可信环境中执行。知识检查器及配套四份合同的内容变化会阻断刷新，须先按[独立审核要求](.sge/KNOWLEDGE.md)核准适配。许可变化也需单独审查。
 - 通过后整批替换所选完整目录，更新锁、来源声明、受信锁摘要和模板的两份清单。写入前复查本地状态。可捕获的写入失败会尝试恢复旧内容。中断或恢复失败时若留有 `.git/bm-sge-sync`，请保全其中的原件与当前改动，逐项对照 Git 基线恢复，确认无误后移走备份。不要并发编辑或再次同步。
 - 用 `git status --short` 和 `git diff` 复核改动及新增文件。运行下方回归，独立复核并提交模板变更后再用 `create.py`。工具不提交、不发布、不改全局安装或既有项目。已有项目单独从干净模板预览 `upgrade`。
 

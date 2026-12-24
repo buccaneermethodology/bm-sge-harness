@@ -21,6 +21,7 @@ from sync_skills import create, latest, skills
 PDI = "pdi"
 EVAL = "llm-artifact-evaluator"
 KB = "doc-system-kb-builder"
+REVIEW = "review-heuristics"
 
 
 class SyncSkills(unittest.TestCase):
@@ -74,6 +75,11 @@ class SyncSkills(unittest.TestCase):
             data[pin["path"] + "/新版.md"] = b"new"
             if name == PDI:
                 del data[pin["path"] + "/agents/openai.yaml"]
+            if name == REVIEW:
+                entry = pin["path"] + "/identity.json"
+                identity = json.loads(data[entry])
+                identity["version"] = pin["tag"].removeprefix("v")
+                data[entry] = json.dumps(identity).encode()
         for rel, replacement in self.bad.get(name, {}).items():
             data[rel if rel == "LICENSE" else pin["path"] + "/" + rel] = replacement
         raw = io.BytesIO()
@@ -95,11 +101,12 @@ class SyncSkills(unittest.TestCase):
     def test_default_check_and_partial_results_never_download_or_write(self):
         self.current.add(PDI)
         report = self.cli()
-        self.assertEqual(len(report["skills"]), 6)
+        self.assertEqual(len(report["skills"]), 7)
+        self.assertIn(REVIEW, {row["name"] for row in report["skills"]})
         self.assertEqual({r["status"] for r in report["skills"]}, {"有新版", "一致"})
         self.errors.add(EVAL)
         report = self.cli(ok=False)
-        self.assertEqual(len(report["skills"]), 6)
+        self.assertEqual(len(report["skills"]), 7)
         self.assertEqual([r["name"] for r in report["skills"] if "error" in r], [EVAL])
         self.cli("--all", "--apply", ok=False)
         self.cli("--apply", ok=False)
@@ -139,6 +146,40 @@ class SyncSkills(unittest.TestCase):
         self.assertFalse(report["applied"])
         skills._download.assert_not_called()
         self.assertEqual(self.before, self.snapshot())
+
+    def test_review_update_preserves_other_six_and_refreshes_identity(self):
+        args = ("--skill", REVIEW)
+        preview = self.cli(*args)
+        self.assertFalse(preview["applied"])
+        self.assertEqual(self.before, self.snapshot())
+        self.assertIn(f".sge/skills/{REVIEW}/identity.json", preview["files"])
+        updated = self.cli(*args, "--apply")
+        self.assertTrue(updated["applied"])
+        self.assertEqual(updated["files"], preview["files"])
+        pins = json.loads((self.root / sync.METADATA[0]).read_bytes())["skills"]
+        for name in self.pins.keys() - {REVIEW}:
+            self.assertEqual(pins[name], self.pins[name])
+        folder = self.root / ".sge/skills" / REVIEW
+        self.assertEqual(pins[REVIEW]["tag"], "v98.1.2")
+        self.assertEqual(pins[REVIEW]["tree_sha256"], skills.tree_hash(folder))
+        self.assertEqual(json.loads((folder / "identity.json").read_bytes())["version"], "98.1.2")
+
+    def test_incompatible_review_identity_stops_preview_and_batch_apply(self):
+        path = self.root / ".sge/skills" / REVIEW / "identity.json"
+        identity = dict(json.loads(path.read_bytes()), version="98.1.2")
+        for key, value in (
+            ("version", "1.0.0"), ("contract_version", "v2"), ("entry", "outside.md"),
+            ("name", "another"), ("tree_digest", {"algorithm": "unsupported"}),
+        ):
+            with self.subTest(key=key):
+                invalid = json.dumps({**identity, key: value}).encode()
+                self.bad = {REVIEW: {"identity.json": invalid}}
+                with patch.object(create, "check_stage") as execute:
+                    report = self.cli("--skill", REVIEW, "--skill", PDI, ok=False)
+                    self.assertIn("审查启发式", report["error"])
+                    self.cli("--skill", REVIEW, "--skill", PDI, "--apply", ok=False)
+                    execute.assert_not_called()
+                self.assertEqual(self.before, self.snapshot())
 
     def test_any_failed_member_blocks_whole_batch(self):
         for name, rel, reason in (
@@ -215,11 +256,11 @@ class SyncSkills(unittest.TestCase):
         self.cli("--skill", PDI, "--apply", ok=False)
         self.assertTrue((self.root / sync.BACKUP).is_dir())
 
-    def test_six_new_releases_for_creator(self):
+    def test_seven_new_releases_for_creator(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp).resolve() / "stage"
             shutil.copytree(self.root, stage, ignore=shutil.ignore_patterns(".git"))
             self.assertEqual(latest.refresh(stage), dict.fromkeys(self.pins, "v98.1.2"))
             create.check_stage(stage)
-            self.assertEqual(skills._download.call_count, 6)
+            self.assertEqual(skills._download.call_count, 7)
         self.assertEqual(self.before, self.snapshot())

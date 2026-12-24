@@ -24,7 +24,8 @@ CORE = (
     "doc-system-kb-builder",
 )
 EXTRAS = ("pdi", "llm-artifact-evaluator")
-BUNDLED = CORE + EXTRAS
+REVIEW = "review-heuristics"
+BUNDLED = CORE + EXTRAS + (REVIEW,)
 LOCK = ROOT / ".sge" / "skills.lock.json"
 
 
@@ -139,6 +140,7 @@ class Installer(unittest.TestCase):
             {},
             {"install": True, "offline": True},
             {"install": True, "extras": ["other"]},
+            {"install": True, "extras": [REVIEW]},
         ):
             with self.assertRaises(ValueError):
                 skills.resolve(self.root, **kwargs)
@@ -153,7 +155,7 @@ class Installer(unittest.TestCase):
     def test_missing_or_modified_specialist_blocks_offline_use(self):
         paths = skills.resolve(self.root, install=True)
         self.download.reset_mock()
-        for name in EXTRAS:
+        for name in EXTRAS + (REVIEW,):
             with self.subTest(name=name):
                 entry = paths[name] / "SKILL.md"
                 original = entry.read_bytes()
@@ -166,6 +168,31 @@ class Installer(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     skills.resolve(self.root, offline=True)
                 backup.rename(paths[name])
+        self.download.assert_not_called()
+
+    def test_only_an_absent_review_directory_can_be_optional(self):
+        paths = skills.resolve(self.root, install=True)
+        self.download.reset_mock()
+        path = paths[REVIEW]
+        backup = self.base / "review"
+        path.rename(backup)
+        optional = dict(offline=True, allow_missing_review=True)
+        self.assertEqual(tuple(skills.resolve(self.root, **optional)), CORE + EXTRAS)
+        with self.assertRaisesRegex(ValueError, REVIEW):
+            skills.resolve(self.root, offline=True)
+        with self.assertRaisesRegex(ValueError, "布尔"):
+            skills.resolve(self.root, allow_missing_review=1)
+        path.symlink_to(backup, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "链接"):
+            skills.resolve(self.root, **optional)
+        path.unlink()
+        path.mkdir()
+        with self.assertRaisesRegex(ValueError, REVIEW):
+            skills.resolve(self.root, **optional)
+        path.rmdir()
+        paths[EXTRAS[0]].rename(self.base / "pdi")
+        with self.assertRaisesRegex(ValueError, "pdi"):
+            skills.resolve(self.root, **optional)
         self.download.assert_not_called()
 
     def test_independent_upgrade_and_rollback(self):
@@ -296,7 +323,8 @@ class BundledSkills(unittest.TestCase):
             (["repair"], CORE),
             (["pdi"], CORE + ("pdi",)),
             (["evaluation"], CORE + ("llm-artifact-evaluator",)),
-            (["pdi", "evaluation", "evaluation", "pdi"], BUNDLED),
+            (["pdi", "evaluation", "evaluation", "pdi"], CORE + EXTRAS),
+            (["repair", "--review-target", "behavior"], CORE + (REVIEW,)),
         ):
             with self.subTest(work=work):
                 route = self.cli("route", "--work", *work)

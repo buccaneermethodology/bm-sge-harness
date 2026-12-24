@@ -1,4 +1,4 @@
-# BM-SGE-Harness · Six-skill development version
+# BM-SGE-Harness · Seven-skill development version
 
 A project template for people working with coding agents. Ask for a fix in plain language. The agent should select the relevant skills, reproduce the problem and leave evidence for an independent reviewer and the next contributor.
 
@@ -6,9 +6,9 @@ A project template for people working with coding agents. Ask for a fix in plain
 
 [Previous v0.2.1 ZIP (four bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.1/bm-sge-harness-v0.2.1.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
-**Latest stable skills at creation time** — use the current six-skill source tree or its matching archive. Open `Create.command` on macOS or `Create.cmd` on Windows, or use the terminal below. Choose local, private or public. GitHub creation requires an authenticated GitHub CLI.
+**Latest stable skills at creation time** — use the current seven-skill source tree or its matching archive. Open `Create.command` on macOS or `Create.cmd` on Windows, or use the terminal below. Choose local, private or public. GitHub creation requires an authenticated GitHub CLI.
 
-**Start directly on GitHub** — the template link uses the snapshots in the current remote commit. Check for `pdi` and `llm-artifact-evaluator` if you need all six.
+**Start directly on GitHub** — the template link uses the snapshots in the current remote commit. Check for `pdi`, `llm-artifact-evaluator` and `review-heuristics` if you need all seven.
 
 ## If macOS blocks the downloaded launcher
 
@@ -36,7 +36,7 @@ python3 create.py my-app --public      # Public
 
 ```mermaid
 flowchart TD
-    A{Where?} -->|Local only| C[Fetch and verify six skills]
+    A{Where?} -->|Local only| C[Fetch and verify seven skills]
     A -->|Private or public| B{Account, scopes and protocol OK?}
     B -->|Yes| C
     B -->|No| X[Nothing created yet. See options below]
@@ -56,7 +56,7 @@ flowchart TD
     I -->|No or unknown| K
 ```
 
-**Local only** skips GitHub CLI (`gh`). It still downloads the latest stable releases of all six skills, checks compatibility and pins commits and digests. Failure stops creation without a downgrade. The project appears next to the template. Existing folders are never overwritten. Run `cd ../my-app` to enter it.
+**Local only** skips GitHub CLI (`gh`). It still downloads the latest stable releases of all seven skills, checks compatibility and pins commits and digests. Failure stops creation without a downgrade. The project appears next to the template. Existing folders are never overwritten. Run `cd ../my-app` to enter it.
 
 **For GitHub**, both interactive and command-line creation check the GitHub.com login in `gh`, token scopes and Git protocol before fetching skills or creating a project. Check the account with `gh auth status`. Private repositories need `repo`. Public ones also accept `public_repo`. Unclear scopes stop the check, including with some fine-grained tokens.
 
@@ -64,7 +64,7 @@ flowchart TD
 - Already use trusted SSH? Try `python3 create.py my-app --private --ssh` (or replace `--private` with `--public`). SSH must authenticate as the same account. The repository creation API still needs the scopes above.
 - **If interactive preflight fails**, choose `1` for local only, `2` to check again over SSH, or Return to exit. Non-interactive commands exit with a nonzero status and no project created. GitHub can still reject a request after preflight.
 
-**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. This source tree includes six and the v0.2.1 ZIP defaults to four. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
+**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. This source tree includes seven and the v0.2.1 ZIP defaults to four. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
 
 ## If creation or upload stops
 
@@ -111,9 +111,9 @@ Run `python3 .sge/sge.py check` for working tree changes or add `--base <commit>
 
 Detailed guides are in Chinese. Choose your product license separately.
 
-## Maintaining the six bundled skills
+## Maintaining the seven bundled skills
 
-This source tree includes `pdi` and `llm-artifact-evaluator` by default. The v0.2.1 ZIP still bundles four. GitHub templates reflect the commit on GitHub. Repairs use the original four governance skills. Work types `pdi` and `evaluation` each select the corresponding specialist. Existing `--extra` arguments and `optional_skills` lists remain compatible. On upgrade, matching former add-ons are retained and missing ones are added. Resolve incomplete or modified copies before applying. See [migration and rollback](.sge/ADOPTION.md).
+This source tree includes `pdi`, `llm-artifact-evaluator` and `review-heuristics` by default. Use `--review-target behavior`, `state` or `result` for review cards. Verify the assigned role and the original digest with `review-card` on receipt and before returning findings. See the [handoff guide](.sge/REFERENCE.md#审查任务卡). The v0.2.1 ZIP still bundles four. GitHub templates reflect the commit on GitHub. Repairs use the original four governance skills. Work types `pdi` and `evaluation` each select the corresponding specialist. Existing `--extra` arguments and `optional_skills` lists remain compatible. On upgrade, matching former add-ons are retained and missing ones are added. Resolve incomplete or modified copies before applying. See [migration and rollback](.sge/ADOPTION.md).
 
 Run these commands in a clean, independent Harness template checkout.
 
@@ -123,4 +123,4 @@ python3 -I -B sync_skills.py --skill pdi --skill llm-artifact-evaluator
 python3 -I -B sync_skills.py --skill pdi --skill llm-artifact-evaluator --apply
 ```
 
-The first command queries all six official releases and reports individual failures. Select skills with repeated `--skill` or use `--all` for a staged preview. Only `--apply` writes to the template. It resolves releases again and runs candidate code in a temporary directory, so review upstream changes and use a trusted environment. License changes and changes to the independently pinned knowledge checker or its four contracts block refresh. Any selected failure stops the batch. Inspect `.git/bm-sge-sync` for backups if recovery is interrupted. Review, test and commit the resulting template before running the creator. Existing projects and global installations are independent. See the [Chinese maintenance guide](README.zh-CN.md#维护者如何检查和同步技能).
+The first command queries all seven official releases and reports individual failures. Select skills with repeated `--skill` or use `--all` for a staged preview. Only `--apply` writes to the template. It resolves releases again and runs candidate code in a temporary directory, so review upstream changes and use a trusted environment. License changes and changes to the independently pinned knowledge checker or its four contracts block refresh. Any selected failure stops the batch. Inspect `.git/bm-sge-sync` for backups if recovery is interrupted. Review, test and commit the resulting template before running the creator. Existing projects and global installations are independent. See the [Chinese maintenance guide](README.zh-CN.md#维护者如何检查和同步技能).

@@ -3,10 +3,10 @@
   "skills": {
     "sge-governed-checkpoints": {
       "repo": "buccaneermethodology/bm-sge-governance",
-      "tag": "v1.3.0",
-      "commit": "461fed5871374ffd3363ccaecdff6892cae2bb70",
+      "tag": "v1.4.0",
+      "commit": "8ea95a2415c2ed6ea9c4b46f971c1069073e6209",
       "path": ".codex/skills/sge-governed-checkpoints",
-      "tree_sha256": "8e8669859df5e4c94fac0df4f4dadb6f7de5cb957fa3cff09987fb354d48f9d8",
+      "tree_sha256": "d0ce39a2490939e2fef4f76764e7d3414b878b051ab0cec34f25d344d0c3fa4f",
       "optional": false
     },
     "dashboard-governance": {
@@ -47,6 +47,14 @@
       "commit": "2037d1d7857bd139c4f0100c0a1d39dd4ae468c7",
       "path": ".codex/skills/llm-artifact-evaluator",
       "tree_sha256": "0a49df665b601e9ee630cd244c7442d0e2eacece1ac3e2c4c2a8b7aa3e0ec5b3",
+      "optional": false
+    },
+    "review-heuristics": {
+      "repo": "buccaneermethodology/bm-review-heuristics",
+      "tag": "v1.0.0",
+      "commit": "f0682204d556d4eefc8615f5aab8a78a235c36ff",
+      "path": "review-heuristics",
+      "tree_sha256": "3c7fba15c123202b582edef06edf18b573e2ca668f9cb042b32b56e8b0783970",
       "optional": false
     }
   }

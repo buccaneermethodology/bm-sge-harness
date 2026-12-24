@@ -35,9 +35,11 @@ from pathlib import Path
 assert Path('.sge/skills.lock.json').read_text() == 'new'
 assert sys.argv[1:] == ['doctor', '--offline'] or sys.argv[1:3] == ['route', '--work']
 skills = {p.name: str(p.resolve()) for p in Path('.sge/skills').iterdir()}
-used = set(skills) - {"pdi", "llm-artifact-evaluator"}
+used = set(skills) - {"pdi", "llm-artifact-evaluator", "review-heuristics"}
 if sys.argv[-1] in ("pdi", "evaluation"):
     used.add("pdi" if sys.argv[-1] == "pdi" else "llm-artifact-evaluator")
+if sys.argv[1:] == ["route", "--work", "repair", "--review-target", "behavior"]:
+    used.add("review-heuristics")
 print(json.dumps(dict(ready=True, register=True, skills=skills,
                       entries={k: v+'/SKILL.md' for k,v in skills.items() if k in used})))
 """
@@ -132,6 +134,7 @@ class CreatorTests(unittest.TestCase):
             "sge-governed-checkpoints",
             "pdi",
             "llm-artifact-evaluator",
+            "review-heuristics",
         ):
             files[f".sge/skills/{skill}/SKILL.md"] = skill
         files[MANIFEST] = json.dumps([*files, MANIFEST])
@@ -298,6 +301,22 @@ class CreatorTests(unittest.TestCase):
             self.cli("demo")
         self.assertFalse(self.dst.exists() or self.log.exists())
 
+    def test_no_creation_without_seventh_version_or_review_route(self):
+        for current, snippet, replacement in (
+            ("tools/latest.py", "in (stage / \".sge/skills\").iterdir()",
+             "in (stage / \".sge/skills\").iterdir() if p.name != 'review-heuristics'"),
+            ("sge.py", 'used.add("review-heuristics")', "pass"),
+        ):
+            with self.subTest(current=current):
+                path = self.src / ".sge" / current
+                original = path.read_text(encoding="utf-8")
+                self.assertIn(snippet, original)
+                path.write_text(original.replace(snippet, replacement), encoding="utf-8")
+                self.seal()
+                self.cli("demo")
+                self.assertFalse(self.dst.exists() or self.log.exists())
+                path.write_text(original, encoding="utf-8")
+
     def calls(self, prefix):
         return [s for s in self.log.read_text().splitlines() if s.startswith(prefix)]
 
@@ -316,7 +335,7 @@ class CreatorTests(unittest.TestCase):
             name = f"demo{i}"
             result = self.cli(name, "--public", *args, **env)
             self.assertFalse((self.base / name).exists())
-            self.assertNotIn("正在查询六项", result.stdout)
+            self.assertNotIn("正在查询七项", result.stdout)
             if i == 0:
                 self.assertIn("workflow", result.stderr)
         self.cli("demo", "--private", SCOPES="public_repo, workflow")

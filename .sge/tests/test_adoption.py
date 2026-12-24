@@ -496,7 +496,7 @@ class BundledAdoptionTests(unittest.TestCase):
             self.assertTrue((target / ".sge/THIRD_PARTY_NOTICES.md").stat().st_size)
             for name in ("sge-governed-checkpoints", "contract-first-delivery",
                          "dashboard-governance", "doc-system-kb-builder",
-                         "pdi", "llm-artifact-evaluator"):
+                         "pdi", "llm-artifact-evaluator", "review-heuristics"):
                 self.assertTrue((target / ".sge/skills" / name / "SKILL.md").is_file())
             result = subprocess.check_output(
                 [sys.executable, "-I", "-B", ".sge/sge.py", "route", "--work", "consult"],
@@ -506,13 +506,14 @@ class BundledAdoptionTests(unittest.TestCase):
             self.assertTrue(adoption.adopt(root, target, apply=True, rollback=True)["applied"])
             self.assertFalse((target / ".sge/skills").exists())
 
-    def test_upgrade_four_to_six_and_restore_original_copies(self):
+    def test_upgrade_four_to_seven_and_restore_original_copies(self):
         root = Path(__file__).resolve().parents[2]
         extra = ("pdi", "llm-artifact-evaluator")
-        prefixes = tuple(f"{adoption.SKILLS}/{name}/" for name in extra)
+        prefixes = tuple(f"{adoption.SKILLS}/{name}/" for name in (*extra, "review-heuristics"))
         full = adoption.bundle(root)
         old = {n: f for n, f in full.items() if not n.startswith(prefixes)}
         lock = json.loads(old[adoption.LOCK].data)
+        del lock["skills"]["review-heuristics"]
         for name in extra:
             lock["skills"][name]["optional"] = True
         old[adoption.LOCK] = adoption.File(json.dumps(lock).encode(), 0o644)
@@ -548,7 +549,7 @@ class BundledAdoptionTests(unittest.TestCase):
                      "--extra", "pdi", "--extra", "llm-artifact-evaluator"],
                     cwd=target, env={"PATH": os.environ["PATH"], "HOME": tmp},
                 )
-                self.assertEqual(len(json.loads(result)["skills"]), 6)
+                self.assertEqual(len(json.loads(result)["skills"]), 7)
                 self.assertFalse(adoption.adopt(root, target, upgrade=True, apply=True)["applied"])
                 self.assertTrue(adoption.adopt(root, target, rollback=True, apply=True)["applied"])
                 after = snapshot(target)
