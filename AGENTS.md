@@ -14,7 +14,7 @@ python3 .sge/sge.py start --work repair --builder developer \
   --accept '命令行导出两行应完整，空输入不得多出数据。只改导出和测试，运行回归并独立复核。'
 ```
 
-- 修复用 `repair`，新增能力用 `implementation`，实验、研究、知识、规则、发布依次用 `experiment`、`research`、`knowledge`、`policy`、`release`。按需组合，选装任务见[命令说明](.sge/REFERENCE.md)。金额、权限、身份、状态转换、稳定规则或验收变化加 `--high`，外部影响加 `--external`，已有机器合同加 `--contract 相对目录`。事实变化重新判断，保留原约定和失败记录。
+- 修复用 `repair`，新增能力用 `implementation`，实验、研究、知识、规则、发布依次用 `experiment`、`research`、`knowledge`、`policy`、`release`。按需组合，问题改进和产物评估见[命令说明](.sge/REFERENCE.md)。金额、权限、身份、状态转换、稳定规则或验收变化加 `--high`，外部影响加 `--external`，已有机器合同加 `--contract 相对目录`。事实变化重新判断，保留原约定和失败记录。
 - **默认用项目版。** 核读返回的 `entries` 中适用指令并落实。以工具核验的 `.sge/skills/<name>/` 为准，不凭宿主同名技能的显示顺序换源。默认只用治理核心的分类能力，已有严格协议继续执行。
 - **仅用户明确指定本任务用全局版时**，在 `route` 或 `start` 加 `--global-skill 名称`，多个名称逐项重复。若先预判，登记时再次传入。只读用户信任的 `AGENT_SKILLS_ROOT`，未设置时用 `~/.codex/skills`，核对声明名及所需脚本。其余技能和新任务仍用项目版。禁止写成项目默认，禁止从候选配置取得信任根。
 - 保留来源类型、名称和摘要，不把私人路径、令牌或密钥写入任务或公开材料。同一任务的 `resume`、`note`、`admit`、`prepare`、`finish` 均由 Agent 按已确认的用户指示重复传入原有全部 `--global-skill NAME`，用户无需重复点名。任务记录仅供比对，不得单独作为授权。明确指定全局知识技能时，`kb-check` 加 `--global-skill doc-system-kb-builder`。缺失、污染、名称不符或摘要变化就停止相关操作并报告，禁止自动回退、重写记录或绕过检查。CI 只用受信基线的工具、锁和技能，不执行候选或个人提供的检查器。

@@ -32,7 +32,7 @@ python3 .sge/sge.py note --id S-001 --next '已复现，开发者接下来修复
 
 - `consult` 用于简单只读，`copy` 用于普通文案。已有追踪范围、跨文件研究或要留下成果时改用相应非平凡类型。
 - `repair` 修复，`implementation` 新功能，`experiment` 多轮试验，`research` 持续研究，`knowledge` 稳定知识调整，`policy` 稳定规则变化，`release` 对外发布。可组合，例如 `--work experiment knowledge`。涉及重要语义显式加 `--high`，涉及外部影响加 `--external`。两者可以叠加。分类器还会参考目标中明确的高风险词和配置路径，不能识别所有业务语义。
-- `pdi`、`evaluation` 分别触发问题改进和产物评估。没有选装时会说明缺失。普通任务可以按核心能力继续，已有要求明确需要该技能时先补齐该依赖。
+- `pdi`、`evaluation` 分别在四项治理技能之外选用随附的 `pdi` 和 `llm-artifact-evaluator`。可组合使用，重复名称只计一次。普通修复仍用四项，简单咨询只用分类器。
 - `--facts` 接受[完整布尔事实](schemas/facts.json)，用于宿主和已有登记提供额外事实。核实后再填，数字、缺项和不兼容事实会阻断。额外事实不能消除已触发的要求。
 
 ## 怎样解释结果

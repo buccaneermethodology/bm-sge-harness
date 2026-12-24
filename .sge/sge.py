@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
 from tools import board, lifecycle, routing, skills, knowledge, adoption  # noqa: E402
-from tools.common import load, safe, require, script  # noqa: E402
+from tools.common import call, load, safe, require, script  # noqa: E402
 
 
 def parser():
@@ -28,7 +28,10 @@ def parser():
     for command in ["setup", "doctor"]:
         p = cmds.add_parser(command)
         p.add_argument("--offline", action="store_true")
-        p.add_argument("--extra", action="append", default=[])
+        p.add_argument(
+            "--extra", action="append", default=[],
+            help="旧版兼容参数。pdi 和 llm-artifact-evaluator 均默认随附。",
+        )
     for command in ["route", "start"]:
         p = cmds.add_parser(command)
         p.add_argument("--work", nargs="+", required=True)
@@ -123,6 +126,12 @@ def main(args):
             shared[routing.CONTRACT] / "examples/minimal-contract",
         )
         knowledge._checker(shared[routing.KB])
+        # 评估器导入同目录的模块。保留已锁定的脚本目录，忽略环境路径和用户站点。
+        evaluator = skills.script_path(
+            shared, routing.SPECIALISTS["evaluation"], "evaluate_artifacts.py"
+        )
+        help_text = call([sys.executable, "-E", "-s", "-B", str(evaluator), "--help"], project)
+        require(b"--case" in help_text and b"--candidate" in help_text, "unsupported_evaluator")
         if cmd == "setup" and project == SOURCE and not (project / ".git").exists():
             require(
                 not any((p / ".git").exists() for p in project.parents),

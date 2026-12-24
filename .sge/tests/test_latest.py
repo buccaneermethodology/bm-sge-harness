@@ -30,6 +30,14 @@ class Releases(unittest.TestCase):
         with patch.object(latest, "_api", side_effect=[self.release, self.ref, self.tag]):
             self.assertEqual(latest._release(self.pin)["commit"], "b" * 40)
 
+    def test_reject_downgrades_and_same_version_alias(self):
+        for old in ("v100.0.0", "91.2.3"):
+            with (
+                patch.object(latest, "_api", side_effect=[self.release, self.ref, self.tag]),
+                self.assertRaisesRegex(ValueError, "回退"),
+            ):
+                latest._release(dict(self.pin, tag=old))
+
     def test_reject_incomplete_release_and_retag(self):
         for key, value in (("draft", True), ("prerelease", True), ("tag_name", "v99.0.1-rc1")):
             with (

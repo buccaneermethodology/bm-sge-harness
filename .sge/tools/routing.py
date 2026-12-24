@@ -8,7 +8,7 @@ CORE = "sge-governed-checkpoints"
 BOARD = "dashboard-governance"
 KB = "doc-system-kb-builder"
 CONTRACT = "contract-first-delivery"
-OPTION = {"pdi": "pdi", "evaluation": "llm-artifact-evaluator"}
+SPECIALISTS = {"pdi": "pdi", "evaluation": "llm-artifact-evaluator"}
 KEYS = {
     "tracked_work",
     "multi_repository_change",
@@ -120,7 +120,8 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     register = result["route"] == "governed_workflow"
     require(register == deep, "classifier_route_conflict")
     required = [CORE] + ([BOARD, CONTRACT, KB] if register else [])
-    options = [OPTION[w] for w in work if w in OPTION]
+    required.extend(name for kind, name in SPECIALISTS.items() if kind in work)
+    require(set(required) <= skills.keys(), "missing_required_skill")
     return dict(
         work=sorted(set(work)),
         register=register,
@@ -129,8 +130,8 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
         may_publish=False,
         facts=facts,
         classification=result["classification"],
-        skills=required + [s for s in options if s in skills],
-        optional_unavailable=[s for s in options if s not in skills],
+        skills=required,
+        optional_unavailable=[],  # 兼容旧版输出格式。缺失的随附技能会在解析阶段阻断。
         next=("start or resume" if register else "answer" if readonly else "mechanical check"),
     )
 

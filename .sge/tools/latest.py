@@ -1,4 +1,4 @@
-"""Resolve official stable releases only while building a new, isolated project."""
+"""在无 Git 的临时副本中构建创建器或维护者选定的官方技能快照。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -9,7 +9,7 @@ import re
 import shutil
 import tarfile
 import tempfile
-from . import skills
+from . import knowledge, skills
 from .common import encoded, require, safe, write
 
 
@@ -39,19 +39,27 @@ def _release(pin):
     require(obj["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", obj["sha"]), "invalid commit")
     if tag == pin["tag"]:
         require(obj["sha"] == pin["commit"], f"{repo}: published tag moved")
+    else:
+        require(_version(tag) > _version(pin["tag"]), f"{repo}: 拒绝回退或等价标签 {tag}")
     return dict(pin, tag=tag, commit=obj["sha"])
 
 
-def _materialize(name, old, parent, notice):
-    pin = _release(old)
+def _version(tag):
+    return tuple(map(int, tag.removeprefix("v").split(".")))
+
+
+def _materialize(name, old, parent, notice, release=None):
+    pin = _release(old) if release is None else dict(release)
+    require(pin == dict(old, tag=pin["tag"], commit=pin["commit"]), "上游来源发生变化")
     path = parent / name
     path.mkdir()
     raw = skills._download(pin)
     skills._unpack(raw, pin, path)
     prefix = pin["repo"].split("/")[-1] + "-" + pin["commit"]
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
-        license_file = archive.extractfile(prefix + "/LICENSE")
-        license_text = license_file.read(65536).decode("utf-8").strip()
+        entry = archive.getmember(prefix + "/LICENSE")
+        require(entry.isreg() and entry.size <= 65536, f"{name}: 非法许可文件")
+        license_text = archive.extractfile(entry).read().decode("utf-8").strip()
     # Do not redistribute an unreviewed license change. Normalize indentation only.
     body = notice.split("[LICENSE]", 1)[1].split("\n", 1)[1]
     require(
@@ -67,14 +75,24 @@ def _materialize(name, old, parent, notice):
     )
     if pin["commit"] == old["commit"]:
         skills._verify(path, old)
+    # 接入工具拒绝执行位，Git 也不会保存空目录。不能悄悄修改上游字节或权限。
+    for item in path.rglob("*"):
+        require(
+            any(item.iterdir()) if item.is_dir() else not item.stat().st_mode & 0o111,
+            f"{name}: 不兼容的空目录或执行位 {item.relative_to(path)}",
+        )
+    if name == "doc-system-kb-builder":
+        knowledge._checker(path)
     pin["tree_sha256"] = skills.tree_hash(path)
     return pin
 
 
-def refresh(stage: Path):
-    """Only called on the creator's unpublished clean copy. Never update an existing product."""
+def refresh(stage: Path, *, releases=None):
+    """创建时解析全部正式版。维护时复用本轮查到的具体提交，避免二次查询换版。"""
     stage = stage.resolve(strict=True)
-    require(not (stage / ".git").exists(), "create requires an unpublished staging directory")
+    require(not (stage / ".git").exists(), "必须先建立独立的临时副本")
+    names = skills.BUNDLED if releases is None else tuple(releases)
+    require(names and set(names) <= set(skills.BUNDLED), "需要指定受管技能")
     manifest = safe(stage, ".sge/template-files.json")
     inventory = set(json.loads(manifest.read_bytes()))
     lock = safe(stage, ".sge/skills.lock.json")
@@ -85,16 +103,26 @@ def refresh(stage: Path):
     text = notice_file.read_text(encoding="utf-8")
     parts = text.split("\n## ")
     blocks = {section.split()[0]: section for section in parts[1:]}
+    require(len(parts) == len(blocks) + 1 and blocks.keys() == pins.keys(), "许可声明不完整")
+    for name, pin in pins.items():
+        link = f"https://github.com/{pin['repo']}/blob/{pin['commit']}/LICENSE"
+        require(
+            blocks[name].startswith(f"{name} {pin['tag']}\n\n[LICENSE]({link})\n"),
+            f"{name}: 许可来源与锁不符",
+        )
     with tempfile.TemporaryDirectory(dir=stage.parent) as temp:
 
         def prepare(name):
             try:
-                return _materialize(name, pins[name], Path(temp), blocks[name])
+                args = name, pins[name], Path(temp), blocks[name]
+                if releases is None:
+                    return _materialize(*args)
+                return _materialize(*args, release=releases[name])
             except Exception as e:
                 raise ValueError(f"{name} 获取或核验最新正式版失败：{e}") from e
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            updates = dict(zip(skills.CORE, pool.map(prepare, skills.CORE)))
+            updates = dict(zip(names, pool.map(prepare, names)))
         for name, pin in updates.items():
             old = pins[name]
             dest = safe(stage, ".sge/skills/" + name)
@@ -105,21 +133,20 @@ def refresh(stage: Path):
             inventory.update(
                 p.relative_to(stage).as_posix() for p in dest.rglob("*") if p.is_file()
             )
-            text = text.replace(
-                f"## {name} " + old["tag"] + "\n", f"## {name} " + pin["tag"] + "\n"
+            blocks[name] = blocks[name].replace(old["tag"], pin["tag"], 1).replace(
+                old["commit"], pin["commit"], 1
             )
-            text = text.replace(old["commit"], pin["commit"])
             pins[name] = pin
     data = dict(version=1, skills=pins)
     if skills._digest(data) != original:
-        # Derived exclusively from the checked source lock and the four official releases.
+        # The caller resolves official releases using the checked source lock.
         # The next interpreter pins the new lock. CI always executes the trusted base copy.
         tool = safe(stage, ".sge/tools/skills.py")
         code = tool.read_text(encoding="utf-8")
         require(code.count(original) == 1, "missing reviewed source pin")
         write(tool, code.replace(original, skills._digest(data)).encode())
         write(lock, encoded(data))
-        write(notice_file, text.encode())
+        write(notice_file, "\n## ".join([parts[0], *blocks.values()]).encode())
         write(manifest, encoded(sorted(inventory)))
         hashes = ".sge/template-sha256.json"
         if hashes in inventory:

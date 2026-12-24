@@ -48,6 +48,15 @@
   ".sge/skills/doc-system-kb-builder/references/contracts/kb-delta-result-v1.schema.json",
   ".sge/skills/doc-system-kb-builder/references/contracts/kb-delta-review-v1.schema.json",
   ".sge/skills/doc-system-kb-builder/scripts/check_kb_delta.py",
+  ".sge/skills/llm-artifact-evaluator/SKILL.md",
+  ".sge/skills/llm-artifact-evaluator/agents/openai.yaml",
+  ".sge/skills/llm-artifact-evaluator/references/REFERENCE.md",
+  ".sge/skills/llm-artifact-evaluator/scripts/candidate_detectors.py",
+  ".sge/skills/llm-artifact-evaluator/scripts/evaluate_artifacts.py",
+  ".sge/skills/llm-artifact-evaluator/scripts/source_registry.py",
+  ".sge/skills/llm-artifact-evaluator/scripts/typed_comparators.py",
+  ".sge/skills/pdi/SKILL.md",
+  ".sge/skills/pdi/agents/openai.yaml",
   ".sge/skills/sge-governed-checkpoints/SKILL.md",
   ".sge/skills/sge-governed-checkpoints/agents/openai.yaml",
   ".sge/skills/sge-governed-checkpoints/fixtures/authority-v2/authority-root.json",
@@ -134,6 +143,7 @@
   ".sge/tests/test_latest.py",
   ".sge/tests/test_lifecycle.py",
   ".sge/tests/test_skills.py",
+  ".sge/tests/test_sync_skills.py",
   ".sge/tests/test_trials.py",
   ".sge/tools/__init__.py",
   ".sge/tools/adoption.py",
@@ -171,5 +181,6 @@
   "kb/data/strategy/strategy_human_ai_development.json",
   "kb/docs/README.md",
   "kb/docs/strategy/Strategy_Capability_Delivery.md",
-  "kb/docs/strategy/Strategy_Human_AI_Development.md"
+  "kb/docs/strategy/Strategy_Human_AI_Development.md",
+  "sync_skills.py"
 ]

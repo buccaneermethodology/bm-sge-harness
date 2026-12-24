@@ -21,6 +21,7 @@ CORE = {
     "contract-first-delivery",
     "doc-system-kb-builder",
 }
+BUNDLED = CORE | {"pdi", "llm-artifact-evaluator"}
 REQUIRED = {
     HASHES,
     MANIFEST,
@@ -31,8 +32,9 @@ REQUIRED = {
     "THIRD_PARTY_NOTICES.md",
     "Dashboard/Sessions.md",
 }
-REQUIRED.update(f".sge/skills/{skill}/SKILL.md" for skill in CORE)
+REQUIRED.update(f".sge/skills/{skill}/SKILL.md" for skill in BUNDLED)
 ROOT_FILES = {
+    "sync_skills.py",
     "create.py",
     "Create.command",
     "Create.cmd",
@@ -150,13 +152,13 @@ def verify_hashes(stage, names):
     )
 
 
-def verify_source(stage, names):
+def verify_source(stage, names, *, source=ROOT):
     verify_hashes(stage, names)
-    if not (ROOT / ".git").exists():
+    if not (source / ".git").exists():
         return
     # 直接核对已复制字节，即使本机索引设置 assume-unchanged 也不跳过。
-    git(ROOT, "diff", "--cached", "--quiet", "HEAD", "--")
-    tree = git(ROOT, "ls-tree", "-rz", "HEAD")
+    git(source, "diff", "--cached", "--quiet", "HEAD", "--")
+    tree = git(source, "ls-tree", "-rz", "HEAD")
     tracked = {}
     for row in tree.rstrip(b"\0").split(b"\0"):
         meta, path = row.split(b"\t", 1)
@@ -171,21 +173,24 @@ def verify_source(stage, names):
         require(actual == oid.decode(), f"模板存在本地修改 {name}")
 
 
-def check_and_refresh(stage):
+def _run(stage, *args):
     # 从临时副本导入，隔离调用者的模块路径、缓存和当前工作目录。
-    def run(*args):
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-X", "utf8", *args],
-            cwd=stage,
-            env=environment(),
-            stdout=subprocess.PIPE,
-        )
-        if result.returncode:
-            action = "刷新" if args[0] == "-c" else args[1]
-            raise ValueError(f"{action} 失败 {result.stdout.decode('utf-8')[:1000]}")
-        return json.loads(result.stdout)
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-X", "utf8", *args],
+        cwd=stage,
+        env=environment(),
+        stdout=subprocess.PIPE,
+        timeout=180 if args[0] != "-c" else 1800,
+    )
+    if result.returncode:
+        action = "刷新" if args[0] == "-c" else args[1]
+        raise ValueError(f"{action} 失败 {result.stdout.decode('utf-8')[:1000]}")
+    return json.loads(result.stdout)
 
-    versions = run(
+
+def check_and_refresh(stage):
+    versions = _run(
+        stage,
         "-c",
         """
 import json, sys
@@ -202,26 +207,38 @@ except (ValueError, OSError, KeyError) as exc:
     )
     require(
         isinstance(versions, dict)
-        and versions.keys() == CORE
+        and versions.keys() == BUNDLED
         and all(isinstance(v, str) and v.strip() for v in versions.values()),
-        "未取得四项技能的完整版本",
+        "未取得六项技能的完整版本",
     )
+    return check_stage(stage), versions
+
+
+def check_stage(stage):
+    """创建和维护共用真实离线自检。已安装的集合与每类任务调用的集合分别验证。"""
     names = files(stage)
-    doctor = run(".sge/sge.py", "doctor", "--offline")
-    route = run(".sge/sge.py", "route", "--work", "repair")
+    verify_hashes(stage, names)
+    doctor = _run(stage, ".sge/sge.py", "doctor", "--offline")
+    paths = {s: stage / ".sge/skills" / s for s in BUNDLED}
     require(
-        doctor.get("ready") is True and route.get("register") is True, "技能自检或修复任务分类失败"
+        doctor.get("ready") is True
+        and doctor.get("skills") == {k: str(v) for k, v in paths.items()},
+        "六项项目技能自检失败",
     )
-    for skill in CORE:
-        folder = stage / ".sge/skills" / skill
+    for work, expected in (
+        ("repair", CORE),
+        ("pdi", CORE | {"pdi"}),
+        ("evaluation", CORE | {"llm-artifact-evaluator"}),
+    ):
+        route = _run(stage, ".sge/sge.py", "route", "--work", work)
         require(
-            Path(doctor["skills"][skill]) == folder
-            and Path(route["entries"][skill]) == folder / "SKILL.md",
-            f"未使用项目内技能 {skill}",
+            route.get("register") is True
+            and route.get("entries") == {k: str(paths[k] / "SKILL.md") for k in expected},
+            f"{work} 任务分类或技能来源不符",
         )
     require(files(stage) == names, "自检改变了模板文件清单")
     verify_hashes(stage, names)
-    return names, versions
+    return names
 
 
 def copy_file(src, dst):
@@ -413,7 +430,7 @@ def create(name, visibility, ssh=False, interactive=False):
             (stage / n).parent.mkdir(parents=True, exist_ok=True)
             copy_file(ROOT / n, stage / n)
         verify_source(stage, names)
-        print("正在查询四项技能的最新正式版本并检查兼容性…", flush=True)
+        print("正在查询六项技能的最新正式版本并检查兼容性…", flush=True)
         names, versions = check_and_refresh(stage)
         git(stage, "init", "-q", "--template=", "-b", "main")
         git(

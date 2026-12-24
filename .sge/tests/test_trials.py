@@ -299,7 +299,7 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(
                 {p.name for p in (project / ".sge/skills").iterdir()},
                 {"sge-governed-checkpoints", "contract-first-delivery",
-                 "dashboard-governance", "doc-system-kb-builder"},
+                 "dashboard-governance", "doc-system-kb-builder", "pdi", "llm-artifact-evaluator"},
             )
             bundles.add(run.digest({
                 k: v for k, v in run.snapshot(project).items() if run.is_bundle(k)

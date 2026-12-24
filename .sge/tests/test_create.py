@@ -33,10 +33,13 @@ SGE = """
 import json, sys
 from pathlib import Path
 assert Path('.sge/skills.lock.json').read_text() == 'new'
-assert sys.argv[1:] in (['doctor', '--offline'], ['route', '--work', 'repair'])
+assert sys.argv[1:] == ['doctor', '--offline'] or sys.argv[1:3] == ['route', '--work']
 skills = {p.name: str(p.resolve()) for p in Path('.sge/skills').iterdir()}
+used = set(skills) - {"pdi", "llm-artifact-evaluator"}
+if sys.argv[-1] in ("pdi", "evaluation"):
+    used.add("pdi" if sys.argv[-1] == "pdi" else "llm-artifact-evaluator")
 print(json.dumps(dict(ready=True, register=True, skills=skills,
-                      entries={k: v+'/SKILL.md' for k,v in skills.items()})))
+                      entries={k: v+'/SKILL.md' for k,v in skills.items() if k in used})))
 """
 
 
@@ -127,6 +130,8 @@ class CreatorTests(unittest.TestCase):
             "contract-first-delivery",
             "doc-system-kb-builder",
             "sge-governed-checkpoints",
+            "pdi",
+            "llm-artifact-evaluator",
         ):
             files[f".sge/skills/{skill}/SKILL.md"] = skill
         files[MANIFEST] = json.dumps([*files, MANIFEST])
@@ -311,7 +316,7 @@ class CreatorTests(unittest.TestCase):
             name = f"demo{i}"
             result = self.cli(name, "--public", *args, **env)
             self.assertFalse((self.base / name).exists())
-            self.assertNotIn("正在查询四项", result.stdout)
+            self.assertNotIn("正在查询六项", result.stdout)
             if i == 0:
                 self.assertIn("workflow", result.stderr)
         self.cli("demo", "--private", SCOPES="public_repo, workflow")

@@ -24,6 +24,7 @@ CORE = (
     "doc-system-kb-builder",
 )
 EXTRAS = ("pdi", "llm-artifact-evaluator")
+BUNDLED = CORE + EXTRAS
 LOCK = ROOT / ".sge" / "skills.lock.json"
 
 
@@ -105,10 +106,11 @@ class Installer(unittest.TestCase):
 
     def test_shipped_lock_and_tampering(self):
         real = skills._read_lock(ROOT)
-        self.assertEqual(set(real), set(CORE + EXTRAS))
+        self.assertEqual(set(real), set(BUNDLED))
         for pin in real.values():
             self.assertRegex(pin["tag"], r"^v?\d+\.\d+\.\d+$")
-        for name in CORE:
+            self.assertIs(pin["optional"], False)
+        for name in BUNDLED:
             data = json.loads(LOCK.read_bytes())
             del data["skills"][name]
             self.use(data)
@@ -142,14 +144,29 @@ class Installer(unittest.TestCase):
                 skills.resolve(self.root, **kwargs)
         self.download.assert_not_called()
         self.assertFalse(self.home.exists())
-        self.assertEqual(tuple(skills.resolve(self.root, install=True)), CORE)
-        with self.assertRaises(ValueError):
-            skills.resolve(self.root, offline=True, extras=["pdi"])
-        self.assertEqual(
-            tuple(skills.resolve(self.root, install=True, extras=EXTRAS)), CORE + EXTRAS
-        )
-        self.assertEqual(tuple(skills.resolve(self.root, extras="pdi")), CORE + ("pdi",))
-        self.assertEqual(self.download.call_count, 6)
+        paths = skills.resolve(self.root, install=True)
+        self.assertEqual(tuple(paths), BUNDLED)
+        for extras in ((), EXTRAS, "pdi", ["pdi", "pdi"]):
+            self.assertEqual(skills.resolve(self.root, offline=True, extras=extras), paths)
+        self.assertEqual(self.download.call_count, len(BUNDLED))
+
+    def test_missing_or_modified_specialist_blocks_offline_use(self):
+        paths = skills.resolve(self.root, install=True)
+        self.download.reset_mock()
+        for name in EXTRAS:
+            with self.subTest(name=name):
+                entry = paths[name] / "SKILL.md"
+                original = entry.read_bytes()
+                entry.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, name):
+                    skills.resolve(self.root, install=True)
+                entry.write_bytes(original)
+                backup = self.base / name
+                paths[name].rename(backup)
+                with self.assertRaisesRegex(ValueError, name):
+                    skills.resolve(self.root, offline=True)
+                backup.rename(paths[name])
+        self.download.assert_not_called()
 
     def test_independent_upgrade_and_rollback(self):
         old = skills.resolve(self.root, install=True)
@@ -161,7 +178,7 @@ class Installer(unittest.TestCase):
         backup = self.base / "backup"
         old[CORE[0]].rename(backup)
         new = skills.resolve(self.root, install=True)
-        self.assertEqual(self.download.call_count, 5)
+        self.assertEqual(self.download.call_count, len(BUNDLED) + 1)
         self.assertEqual((new[CORE[0]] / "scripts/run.py").read_bytes(), b"2" * 40)
         self.assertEqual(
             (skills.resolve(other)[CORE[0]] / "scripts/run.py").read_bytes(), b"1" * 40
@@ -245,7 +262,7 @@ class Installer(unittest.TestCase):
         with self.assertRaises(ValueError):
             skills.resolve(self.root, install=True)
         self.download.side_effect = archive
-        self.assertEqual(tuple(skills.resolve(self.root, install=True)), CORE)
+        self.assertEqual(tuple(skills.resolve(self.root, install=True)), BUNDLED)
 
     def test_dependencies_only_for_called_scripts(self):
         with patch.object(skills.importlib.metadata, "version", return_value="0") as version:
@@ -260,6 +277,56 @@ class Installer(unittest.TestCase):
                 skills.script_path(paths, CORE[0], "../run.py")
 
 
+class BundledSkills(unittest.TestCase):
+    def cli(self, *args, root=ROOT):
+        return json.loads(
+            subprocess.check_output(
+                [sys.executable, "-I", "-B", ".sge/sge.py", *args],
+                cwd=root,
+                timeout=30,
+            )
+        )
+
+    def test_offline_doctor_and_task_routing(self):
+        result = self.cli("doctor", "--offline")
+        self.assertTrue(result["ready"])
+        self.assertEqual(set(result["skills"]), set(BUNDLED))
+        for work, expected in (
+            (["consult"], CORE[:1]),
+            (["repair"], CORE),
+            (["pdi"], CORE + ("pdi",)),
+            (["evaluation"], CORE + ("llm-artifact-evaluator",)),
+            (["pdi", "evaluation", "evaluation", "pdi"], BUNDLED),
+        ):
+            with self.subTest(work=work):
+                route = self.cli("route", "--work", *work)
+                self.assertEqual(tuple(route["skills"]), expected)
+                self.assertEqual(route["optional_unavailable"], [])
+                self.assertEqual(set(route["entries"]), set(expected))
+                self.assertEqual(set(route["skill_sources"]), set(expected))
+                for name in expected:
+                    self.assertEqual(route["skill_sources"][name]["source"], "project")
+                    self.assertEqual(
+                        Path(route["entries"][name]), ROOT / ".sge/skills" / name / "SKILL.md"
+                    )
+
+    def test_legacy_project_configuration_and_extra_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for directory in (".sge", "Dashboard", "kb"):
+                shutil.copytree(ROOT / directory, root / directory)
+            config = root / ".sge/project.json"
+            data = json.loads(config.read_bytes())
+            data["optional_skills"] = ["pdi"]
+            config.write_text(json.dumps(data), encoding="utf-8")
+            report = self.cli(
+                "doctor", "--offline", "--extra", "pdi", "--extra", EXTRAS[1], root=root
+            )
+            self.assertEqual(set(report["skills"]), set(BUNDLED))
+            route = self.cli("route", "--work", "evaluation", root=root)
+            self.assertEqual(tuple(route["skills"]), CORE + (EXTRAS[1],))
+
+
 @unittest.skipUnless(os.environ.get("BM_SGE_TEST_NETWORK") == "1", "仅在显式联网测试时下载")
 class PublicPackages(unittest.TestCase):
     def test_download_and_reuse(self):
@@ -270,8 +337,8 @@ class PublicPackages(unittest.TestCase):
             project = Path(tmp).resolve() / "fresh"
             (project / ".sge").mkdir(parents=True)
             shutil.copyfile(LOCK, project / ".sge" / LOCK.name)
-            paths = skills.resolve(project, install=True, extras=EXTRAS)
-            self.assertEqual(set(paths), set(CORE + EXTRAS))
+            paths = skills.resolve(project, install=True)
+            self.assertEqual(set(paths), set(BUNDLED))
             for name, script, arg in (
                 (CORE[0], "task_classifier.py", "--help"),
                 (CORE[1], "validate_dashboard.py", "--help"),

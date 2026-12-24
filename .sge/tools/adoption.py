@@ -18,13 +18,14 @@ from . import skills
 LOCK = ".sge/skills.lock.json"
 NOTICE = ".sge/THIRD_PARTY_NOTICES.md"
 SKILLS = ".sge/skills"
-CORE_DIRS = tuple(f"{SKILLS}/{name}" for name in skills.CORE)
+BUNDLED_DIRS = tuple(f"{SKILLS}/{name}" for name in skills.BUNDLED)
 
 TEMPLATE_ONLY = {
     ".sge/template-files.json",
     ".sge/template-sha256.json",
     ".sge/tests/test_create.py",
     ".sge/tests/test_latest.py",
+    ".sge/tests/test_sync_skills.py",
     ".sge/tools/latest.py",
 }
 STORE = ".sge-adoption"
@@ -129,7 +130,7 @@ def is_bundle(name):
 
 
 def bundle(root):
-    """只从当前受信工具验证过的项目目录取四项技能。绝不导入目标仓程序。"""
+    """只从当前受信工具验证过的项目目录取六项技能。绝不导入目标仓程序。"""
     resolved = skills.resolve(root, offline=True)
     files = {}
     for name in (LOCK, NOTICE):
@@ -137,7 +138,7 @@ def bundle(root):
         if not item or not item.data.strip():
             raise ValueError(f"缺少技能锁或随附声明 {name}")
         files[name] = item
-    for key in skills.CORE:
+    for key in skills.BUNDLED:
         folder = _path(root, f"{SKILLS}/{key}")
         if resolved[key] != folder or not folder.is_dir():
             raise ValueError(f"缺少随项目交付的技能 {key}")
@@ -169,18 +170,29 @@ def _check_bundle(target, base, incoming, conflicts):
     if not expected:
         return
     dirs = _parents(expected)
-    for folder in CORE_DIRS:
+    managed = _parents(base)
+    existing = []
+    for folder in BUNDLED_DIRS:
+        if folder not in dirs:
+            # 回滚旧接入时，旧基线以外的选装副本仍归项目自己管理。
+            continue
         path = _path(target, folder)
         if not path.exists():
             continue
         if not path.is_dir():
             raise ValueError(f"技能目录被占用 {folder}")
+        if folder not in managed:
+            # 旧版选装目录可能只有部分文件。不得把本地残片与新版混装。
+            existing.append(folder + "/")
         for child in path.rglob("*"):
             name = child.relative_to(target).as_posix()
             if child.is_symlink() or name not in (dirs if child.is_dir() else expected):
                 conflicts[name] = "技能目录含未登记内容"
+    existing_prefixes = tuple(existing)
     for name in expected:
         item = _read(target, name)
+        if name.startswith(existing_prefixes) and (not item or item.data != incoming[name].data):
+            conflicts[name] = "已有技能目录不完整或与模板不符，请先备份并核对"
         if item and (
             (target / name).stat().st_nlink != 1
             or (name.startswith(SKILLS + "/") and item.mode & 0o111)

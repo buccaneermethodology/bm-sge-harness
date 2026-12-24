@@ -25,10 +25,12 @@ CORE = (
     "contract-first-delivery",
     "doc-system-kb-builder",
 )
+# 旧版 --extra 和 optional_skills 仍接受这两个名称。现在均随仓提供。
 EXTRAS = ("pdi", "llm-artifact-evaluator")
-# 新项目刷新时只替换经官方发布核验的锁摘要，原项目保持不变。
+BUNDLED = CORE + EXTRAS
+# 只使用经过核验的完整锁。
 _TRUSTED_LOCKS = {
-    "e213e87fb01614cdba31617114ba35fe36c2972d251aa94b0279bfdc7228ddf1",
+    "1fcffb1cfe3884aebdda2dc7fd82897140d3cfb7804809ccdaf997f306c99197",
 }
 _MAX_DOWNLOAD = 16 << 20
 _MAX_TREE = 64 << 20
@@ -67,12 +69,12 @@ def _read_lock(root: Path) -> dict:
     if _digest(data) not in _TRUSTED_LOCKS:
         raise ValueError("技能锁未经核准或已被改动，请恢复完整的受信锁文件")
     pins = data["skills"]
-    if data["version"] != 1 or not set(CORE) <= pins.keys() <= set(CORE + EXTRAS):
-        raise ValueError("技能锁缺少核心技能或含未知技能")
+    if data["version"] != 1 or pins.keys() != set(BUNDLED):
+        raise ValueError("技能锁缺少随附技能或含未知技能")
     for name, pin in pins.items():
         _safe_path(pin["path"])
         if (
-            pin["optional"] is not (name in EXTRAS)
+            pin["optional"] is not False
             or pin["path"].split("/")[-1] != name
             or not re.fullmatch(r"buccaneermethodology/[a-z0-9-]+", pin["repo"])
             or not re.fullmatch(r"[0-9a-f]{40}", pin["commit"])
@@ -215,18 +217,18 @@ def _install(path: Path, pin: dict):
 
 
 def resolve(root: Path, *, install=False, offline=False, extras=()) -> dict[str, Path]:
-    """返回四个核心及点名选装技能的真实目录。只在显式安装且联网时补缺。"""
+    """校验全部随附技能。只在显式安装且联网时补缺。"""
     try:
         if type(install) is not bool or type(offline) is not bool:
             raise ValueError("install 和 offline 必须是布尔值")
         pins = _read_lock(Path(root))
         selected = {extras} if isinstance(extras, str) else set(extras)
-        if not selected <= set(EXTRAS) & pins.keys():
-            raise ValueError("未知或未锁定的选装技能")
+        if not selected <= set(EXTRAS):
+            raise ValueError("未知的旧版选装技能")
         local = Path(root).resolve(strict=True) / ".sge/skills"
         result = {}
         missing = []
-        for name in CORE + tuple(x for x in EXTRAS if x in selected):
+        for name in BUNDLED:
             pin = pins[name]
             path = local / name
             if _exists(path):

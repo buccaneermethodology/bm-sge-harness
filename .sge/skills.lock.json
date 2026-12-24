@@ -39,7 +39,7 @@
       "commit": "57d72a65084ec3b494856de9c8af5aac5652adf7",
       "path": "skills/pdi",
       "tree_sha256": "e1c8559ab47f99fd7ebdeb6a3093caadd1361a6b32bcaecf15a89e5da1b923eb",
-      "optional": true
+      "optional": false
     },
     "llm-artifact-evaluator": {
       "repo": "buccaneermethodology/llm-artifact-evaluator-skill",
@@ -47,7 +47,7 @@
       "commit": "2037d1d7857bd139c4f0100c0a1d39dd4ae468c7",
       "path": ".codex/skills/llm-artifact-evaluator",
       "tree_sha256": "0a49df665b601e9ee630cd244c7442d0e2eacece1ac3e2c4c2a8b7aa3e0ec5b3",
-      "optional": true
+      "optional": false
     }
   }
 }

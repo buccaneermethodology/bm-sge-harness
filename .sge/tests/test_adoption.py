@@ -84,9 +84,11 @@ class AdoptionTests(unittest.TestCase):
             "README.md",
             "LICENSE",
             "create.py",
+            "sync_skills.py",
             ".sge/template-files.json",
             ".sge/template-sha256.json",
             ".sge/tests/test_create.py",
+            ".sge/tests/test_sync_skills.py",
             ".github/workflows/other.yml",
             "kb/private.md",
             ".sge/tools/__pycache__/x.pyc",
@@ -108,9 +110,11 @@ class AdoptionTests(unittest.TestCase):
         for name in [
             "LICENSE",
             "create.py",
+            "sync_skills.py",
             ".sge/template-files.json",
             ".sge/template-sha256.json",
             ".sge/tests/test_create.py",
+            ".sge/tests/test_sync_skills.py",
             ".github/workflows/other.yml",
             "kb/private.md",
             ".sge/tools/__pycache__/x.pyc",
@@ -122,7 +126,9 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(installed, snapshot(self.dst))
 
     def test_existing_creator_files_belong_to_product(self):
-        paths = ("create.py", ".sge/template-files.json", ".sge/template-sha256.json")
+        paths = (
+            "create.py", "sync_skills.py", ".sge/template-files.json", ".sge/template-sha256.json"
+        )
         for name in paths:
             write(self.src, name, b"template")
             write(self.dst, name, b"product")
@@ -177,6 +183,39 @@ class AdoptionTests(unittest.TestCase):
         nested.unlink()
         self.apply(upgrade=True)
         write(self.dst, entry, b"changed after upgrade")
+        self.blocked(rollback=True)
+
+    def test_unmanaged_skill_must_be_absent_or_complete(self):
+        self.bundle.return_value = {adoption.LOCK: adoption.File(b"old", 0o644)}
+        self.apply()
+        prefix = ".sge/skills/pdi/"
+        entry, agent = prefix + "SKILL.md", prefix + "agents/openai.yaml"
+        self.bundle.return_value = {
+            adoption.LOCK: adoption.File(b"new", 0o644),
+            entry: adoption.File(b"skill", 0o644),
+            agent: adoption.File(b"agent", 0o644),
+        }
+        (self.dst / prefix).mkdir(parents=True)
+        self.blocked(upgrade=True)
+        path = write(self.dst, entry, b"skill")
+        self.blocked(upgrade=True)
+        write(self.dst, agent, b"local")
+        self.blocked(upgrade=True)
+        write(self.dst, agent, b"agent")
+        path.chmod(0o755)
+        self.blocked(upgrade=True)
+        path.chmod(0o644)
+        extra = write(self.dst, prefix + "retired.txt", b"keep")
+        self.blocked(upgrade=True)
+        extra.unlink()
+        extra.mkdir()
+        self.blocked(upgrade=True)
+        extra.rmdir()
+        extra.symlink_to(path)
+        self.blocked(upgrade=True)
+        extra.unlink()
+        self.assertTrue(self.apply(upgrade=True)["applied"])
+        path.write_bytes(b"later edit")
         self.blocked(rollback=True)
 
     def test_retired_skill_file_round_trip(self):
@@ -451,10 +490,13 @@ class BundledAdoptionTests(unittest.TestCase):
             self.assertTrue(report["applied"], report["reasons"])
             self.assertFalse((target / ".sge/template-files.json").exists())
             self.assertFalse((target / ".sge/template-sha256.json").exists())
+            self.assertFalse((target / "sync_skills.py").exists())
+            self.assertFalse((target / ".sge/tests/test_sync_skills.py").exists())
             self.assertEqual((target / "create.py").read_bytes(), b"product")
             self.assertTrue((target / ".sge/THIRD_PARTY_NOTICES.md").stat().st_size)
             for name in ("sge-governed-checkpoints", "contract-first-delivery",
-                         "dashboard-governance", "doc-system-kb-builder"):
+                         "dashboard-governance", "doc-system-kb-builder",
+                         "pdi", "llm-artifact-evaluator"):
                 self.assertTrue((target / ".sge/skills" / name / "SKILL.md").is_file())
             result = subprocess.check_output(
                 [sys.executable, "-I", "-B", ".sge/sge.py", "route", "--work", "consult"],
@@ -463,6 +505,57 @@ class BundledAdoptionTests(unittest.TestCase):
             self.assertFalse(json.loads(result)["register"])
             self.assertTrue(adoption.adopt(root, target, apply=True, rollback=True)["applied"])
             self.assertFalse((target / ".sge/skills").exists())
+
+    def test_upgrade_four_to_six_and_restore_original_copies(self):
+        root = Path(__file__).resolve().parents[2]
+        extra = ("pdi", "llm-artifact-evaluator")
+        prefixes = tuple(f"{adoption.SKILLS}/{name}/" for name in extra)
+        full = adoption.bundle(root)
+        old = {n: f for n, f in full.items() if not n.startswith(prefixes)}
+        lock = json.loads(old[adoption.LOCK].data)
+        for name in extra:
+            lock["skills"][name]["optional"] = True
+        old[adoption.LOCK] = adoption.File(json.dumps(lock).encode(), 0o644)
+        for installed in ((), extra[:1], extra[1:], extra):
+            with self.subTest(installed=installed), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp).resolve()
+                with patch.object(adoption, "bundle", return_value=old):
+                    self.assertTrue(adoption.adopt(root, target, apply=True)["applied"])
+                for name in installed:
+                    rel = f"{adoption.SKILLS}/{name}"
+                    shutil.copytree(root / rel, target / rel)
+                    (target / rel / "SKILL.md").chmod(0o600)
+                config = target / ".sge/project.json"
+                settings = json.loads(config.read_bytes())
+                settings["optional_skills"] = list(installed)
+                config.write_text(json.dumps(settings), encoding="utf-8")
+                original = config.read_bytes()
+                write(target, ".sge/skills/user-tool/run.py", b"private")
+                before = snapshot(target)
+                preview = adoption.adopt(root, target, upgrade=True)
+                self.assertFalse(preview["conflicts"], preview)
+                self.assertEqual(before, snapshot(target))
+                report = adoption.adopt(root, target, upgrade=True, apply=True)
+                self.assertTrue(report["applied"], report)
+                self.assertEqual(report["changes"], preview["changes"])
+                self.assertEqual(config.read_bytes(), original)
+                for name in extra:
+                    rel = f"{adoption.SKILLS}/{name}/SKILL.md"
+                    self.assertEqual((target / rel).read_bytes(), full[rel].data)
+                    self.assertEqual(rel in report["changes"], name not in installed)
+                result = subprocess.check_output(
+                    [sys.executable, "-I", "-B", ".sge/sge.py", "doctor", "--offline",
+                     "--extra", "pdi", "--extra", "llm-artifact-evaluator"],
+                    cwd=target, env={"PATH": os.environ["PATH"], "HOME": tmp},
+                )
+                self.assertEqual(len(json.loads(result)["skills"]), 6)
+                self.assertFalse(adoption.adopt(root, target, upgrade=True, apply=True)["applied"])
+                self.assertTrue(adoption.adopt(root, target, rollback=True, apply=True)["applied"])
+                after = snapshot(target)
+                self.assertEqual(
+                    {n: v for n, v in before.items() if n.startswith(".sge/")},
+                    {n: v for n, v in after.items() if n.startswith(".sge/")},
+                )
 
     def test_corrupt_source_does_not_install(self):
         root = Path(__file__).resolve().parents[2]

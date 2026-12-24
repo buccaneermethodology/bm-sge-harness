@@ -1,6 +1,6 @@
 # Third-party notices
 
-The MIT license in this repository covers the original template. Product code added later is outside its scope. The bundled core skills and optional packages remain subject to their own notices. The references below point to the exact sources pinned in the [lock](skills.lock.json).
+The MIT license in this repository covers the original template. Product code added later is outside its scope. The six bundled skills remain subject to their own notices. The references below point to the exact sources pinned in the [lock](skills.lock.json).
 
 ## sge-governed-checkpoints v1.3.0
 
