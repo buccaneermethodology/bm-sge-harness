@@ -3,8 +3,8 @@
 import fnmatch
 import re
 from pathlib import Path
-from . import board, changes, reviews, routing, review_cards
-from .common import digest, encoded, load, require, safe, script, write
+from . import board, changes, reviews, routing, review_cards, signing
+from .common import digest, encoded, load, require, review_mode, safe, script, write
 
 
 def rule_hash(source):
@@ -103,7 +103,7 @@ def authorize(root, record, dest):
         )
 
 
-def start(project, skills, source, args, route):
+def start(project, skills, source, args, route, mode):
     require(route["register"], "use_route_only_for_consultation_or_copy")
     lines, rows, tracks = board.read(project, skills, source)
     require(args.track in tracks, "missing_track")
@@ -137,19 +137,30 @@ def start(project, skills, source, args, route):
         baseline=changes.baseline(project),
     )
     cards = review_cards.prepare(record)
+    if mode == "service":
+        require((source / ".sge/project.json").read_bytes()
+                == safe(project, ".sge/project.json").read_bytes(), "trusted_config_mismatch")
+        record["signing"] = signing.MODE
+        signature = signing.sign(project, source, "builder", args.builder, encoded(record))
+        require(changes.baseline(project) == record["baseline"], "start_baseline_changed")
     board.add(project, lines, record)
-    review_cards.save(board.batch(project, sid), cards)
+    dest = board.batch(project, sid)
+    if mode == "service":
+        signing.publish(dest / "start.json.sig", signature)
+        reviews.verify_start(project, dest, record)
+    review_cards.save(dest, cards)
     _, rows, _ = board.read(project, skills, source)
     require(rows[sid][1][3] == "doing", "registration_readback_failed")
     return dict(
         id=sid,
+        review_mode=mode,
         route=route,
         entries=routing.entries(route, skills),
         batch=str(board.batch(project, sid).relative_to(project)),
         review_cards=record.get("review_cards", {}),
         existing_changes=sorted(record["baseline"]["existing"]),
         status="pending_pre_review" if pre else "implementation",
-        next="prepare --phase pre then independent signature and admit"
+        next="prepare --phase pre，独立复核后由主 Agent 执行 admit"
         if pre
         else "record real evidence",
         authority="External actions require independent verification of owner permission.",
@@ -174,6 +185,13 @@ def record_for(project, sid, row):
     return dest, rec
 
 
+def task_mode(config, record):
+    expected = signing.MODE if review_mode(config) == "service" else None
+    require(record.get("signing") == expected and ("signing" in record) == bool(expected),
+            "trusted_review_mode_mismatch")
+    return review_mode(config)
+
+
 def active(project, source, skills, config, args, identities):
     lines, rows, _ = board.read(project, skills, source, defer_validation=bool(args.global_skill))
     ids = [i for i, (_, r) in rows.items() if r[3] == "doing"]
@@ -194,8 +212,10 @@ def active(project, source, skills, config, args, identities):
     if requested:
         require(all(identities.get(k) == recorded[k] for k in requested), "global_skill_drift")
         board.validate(project, skills, source)
-    if args.command in ("resume", "review-card") and (dest / "start.json.sig").exists():
-        reviews.verify(project, dest / "start.json", record["builder"], "SGE_BUILDERS")
+    if args.command in ("resume", "review-card") and (
+        "signing" in record or (dest / "start.json.sig").exists()
+    ):
+        reviews.verify_start(project, dest, record)
     review_cards.verify(project, source, dest, record, skills, identities)
     if args.command == "review-card":
         require(record["rules"] == rule_hash(source), "review_rules_changed")
@@ -210,6 +230,7 @@ def active(project, source, skills, config, args, identities):
             scope=record["scope"],
             route=record["route"],
             state=row[3],
+            review_mode="service" if "signing" in record else "manual",
             review_cards=record.get("review_cards", {}),
             entries=routing.entries(record["route"], skills),
             next=row[6],
@@ -226,9 +247,17 @@ def active(project, source, skills, config, args, identities):
         return {"id": sid, "next": args.next}
     changes.check_index(project)
     require(record["rules"] == rule_hash(source), "rules_changed: review using trusted baseline")
+    mode = task_mode(config, record)
+    if mode == "service" and args.command != "feedback":
+        signing.service(project, source, "builder", record["builder"])
     actual = changes.delta(project, record["baseline"])
-    if args.command == "admit" or (args.command == "prepare" and args.phase == "pre"):
+    if args.command == "admit" or (args.command in ("prepare", "feedback") and args.phase == "pre"):
         require(record["pre"] and not actual, "pre_must_precede_implementation")
+        if args.command == "feedback":
+            def pre_validation(request, delta):
+                require(not delta, "pre_must_precede_implementation")
+
+            return reviews.feedback(project, source, dest, record, args, actual, pre_validation)
         if args.command == "prepare":
             return reviews.request(project, dest, record, args, actual)
         reviews.signed(project, dest, record, "pre")
@@ -244,6 +273,13 @@ def active(project, source, skills, config, args, identities):
     if args.command == "prepare":
         limits(project, config, record, actual, args.kb)
         return reviews.request(project, dest, record, args, actual)
+    if args.command == "feedback":
+        def final_validation(request, delta):
+            authorize(project, record, dest)
+            limits(project, config, record, delta, request["kb"])
+
+        return reviews.feedback(project, source, dest, record, args, actual, final_validation)
+    require(args.command == "finish", "unsupported_lifecycle_command")
     final = reviews.signed(project, dest, record, "final", actual)
     limits(project, config, record, actual, final["kb"])
     require(record["baseline"]["head"], "initial_baseline_required")
@@ -302,6 +338,7 @@ def check(project, source, skills, config, base, ci=False):
         candidate = final["candidate"]
         if touched:
             require(record["rules"] == rule_hash(source), "rules_changed")
+            task_mode(config, record)
             limits(project, config, record, candidate, final["kb"])
             observed = changes.delta(project, record["baseline"])
             for path, value in candidate.items():

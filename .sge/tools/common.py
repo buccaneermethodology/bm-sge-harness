@@ -14,6 +14,12 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def review_mode(config):
+    mode = config.get("review_mode", "manual")
+    require(mode in ("manual", "service"), "invalid_review_mode: manual or service")
+    return mode
+
+
 def encoded(value):
     return (json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode()
 

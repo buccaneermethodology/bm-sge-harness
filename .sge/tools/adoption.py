@@ -14,6 +14,7 @@ import uuid
 from typing import NamedTuple
 
 from . import skills
+from .common import review_mode, unique
 
 LOCK = ".sge/skills.lock.json"
 NOTICE = ".sge/THIRD_PARTY_NOTICES.md"
@@ -283,7 +284,9 @@ def _plan(source, target, previous, upgrade, conflicts, kept):
         local = old.data if old else b""
         if name == config and old:
             try:
-                settings = json.loads(local)
+                settings = json.loads(local, object_pairs_hook=unique)
+                if isinstance(settings, dict):
+                    review_mode(settings)
             except ValueError:
                 settings = None
             if (

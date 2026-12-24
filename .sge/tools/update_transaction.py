@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from . import adoption as ad, skills
-from .common import require, unique
+from .common import require, review_mode, unique
 
 
 CONFIG = ".sge/project.json"
@@ -82,6 +82,7 @@ def _config(old, current, new):
         data = json.loads(file.data, object_pairs_hook=unique)
         require(isinstance(data, dict) and data.get("protocol") == "proportional",
                 "治理协议不兼容，请人工核对")
+        review_mode(data)
         return data
 
     before, local, after = map(parse, (old, current, new))

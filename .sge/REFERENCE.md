@@ -8,7 +8,9 @@
 | route | 只读任务分类，返回风险、需要的技能及其已核验入口。不会登记、批准或执行外部动作。 |
 | start | 先运行 route 的同一分类器，核对任务归属并建立执行记忆，记录开工时的 Git 身份、既有工作和规则，返回新编号及下一步。 |
 | resume、note | 读取原目标、实际变化、证据和下一步，或维护下一步。恢复不会重新认定旧结论有效。 |
-| prepare、admit、finish | [生成待审原件、验证前置条件、按签署的实际候选结束任务](REVIEW.md)。 |
+| prepare | 主 Agent 提交实际候选。服务模式返回待审原件路径和 `sha256`，`--reason` 可选，仅作关注点。手工模式仍需填写理由。 |
+| feedback | [服务模式下独立复核方给意见](REVIEW.md#日常由两个-agent-协作)。指定 `--id`、`--phase pre` 或 `final`、`--expected-sha256`、`--decision accept`、`changes_requested` 或 `insufficient` 及具体的 `--reason`。不更新任务完成状态。 |
+| admit、finish | 主 Agent 分别[核实前审和结束任务](REVIEW.md)，两种方式均重验身份与证据。 |
 | render、kb-check | [重建策略或核验已采纳的知识增量合同](KNOWLEDGE.md)。 |
 | check | 从工作区或指定基线反向核对登记、变更、证据和复核结果。 |
 | adopt、upgrade | [从受信模板预览接入、升级与回滚](ADOPTION.md)。 |

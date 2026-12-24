@@ -126,6 +126,26 @@ class UpdateTransaction(unittest.TestCase):
         write(self.app, tx.CONFIG, json.dumps(dict(CONFIG, product_paths=["*.app"])).encode())
         self.conflict(tx.CONFIG)
 
+    def test_review_mode_survives_app_update_and_rollback(self):
+        for mode in ("service", "manual"):
+            with self.subTest(mode=mode):
+                write(self.app, tx.CONFIG, json.dumps(dict(CONFIG, review_mode=mode)).encode())
+                write(self.app, ".agents/skills/local-acceptance/SKILL.md", b"local review")
+                before = snapshot(self.app)
+                report = self.update()
+                self.assertTrue(report["applied"], report)
+                self.assertIn(tx.CONFIG, report["preserved"])
+                self.assertEqual(json.loads((self.app / tx.CONFIG).read_bytes())["review_mode"], mode)
+                self.assertEqual((self.app / ".agents/skills/local-acceptance/SKILL.md").read_bytes(),
+                                 b"local review")
+                self.assertTrue(ad.adopt(self.new, self.app, rollback=True, apply=True)["applied"])
+                self.assertEqual(snapshot(self.app), before)
+
+    def test_invalid_review_mode_aborts_before_backup(self):
+        for mode in ("unknown", False, None):
+            write(self.app, tx.CONFIG, json.dumps(dict(CONFIG, review_mode=mode)).encode())
+            self.conflict(tx.CONFIG)
+
     def test_previously_unbundled_skill_must_match_trusted_old_pin(self):
         path = write(self.app, SUB + "/SKILL.md", b"old skill")
         lock = json.dumps({"skills": {"pdi": {"tree_sha256": skills.tree_hash(path.parent),

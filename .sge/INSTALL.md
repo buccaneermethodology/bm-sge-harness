@@ -1,4 +1,4 @@
-# v0.3.0 稳定版 · 项目技能使用指南
+# v0.4.0 稳定版 · 项目技能使用指南
 
 ## 选一种起点
 
@@ -24,7 +24,9 @@
 
 失败不会自动重试写入、删除项目或扩权。已有本地提交就保留。建仓结果不明或同名时先确认仓库归属，推送失败先查远端是否收到提交，回读不明时只核对、不重推。不要直接重建。
 
-进入产品根目录运行 `python3 .sge/sge.py doctor --offline`。检查 `ready`、`git_root` 和技能清单。自检不授予外部权限。若 `review_tools` 为假，按[复核说明](REVIEW.md)配置受信身份后才能关闭受治理任务。
+进入产品根目录运行 `python3 .sge/sge.py doctor --offline`。检查 `ready`、`git_root` 和技能清单。`review_tools` 仅表示找到验签命令并设置了两份名单的路径。自检不授予外部权限。
+
+在 [project.json](project.json) 中省略 `review_mode` 或填 `manual` 沿用手工签署。需要免逐次手工操作时，管理员按[服务模式](REVIEW.md#服务模式)接入两路独立代理，项目选择 `service`。服务环境用仓外受信基线执行 `python3 -I -B "$TRUSTED/.sge/sge.py" --project "$APP" doctor --offline`，分别查看 `signing.role` 和 `signing.identity_loaded`。未提供身份时仍可验证安装。服务模式使用受信项目技能，不支持下文的全局覆盖。
 
 ## 技能都放在哪里
 

@@ -13,7 +13,8 @@ sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
 from tools import board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
-from tools.common import call, load, safe, require, script  # noqa: E402
+from tools import signing  # noqa: E402
+from tools.common import call, load, safe, require, review_mode, script  # noqa: E402
 
 
 def parser():
@@ -60,11 +61,19 @@ def parser():
             p.add_argument("--next", required=True)
     p.add_argument("--phase", choices=["pre", "final"], default="final")
     p.add_argument("--reviewer", required=True)
-    p.add_argument("--reason", required=True)
+    p.add_argument("--reason", help="手工模式需写理由，服务模式可选填关注点")
     p.add_argument("--kb", choices=["updated", "unchanged"])
     p.add_argument("--evidence", help="path inside this task batch")
     for label in ("entry", "input", "expected", "observed"):
         p.add_argument("--" + label, help="actual execution fact for final review")
+    feedback = cmds.add_parser("feedback", help="独立复核方给出对指定原件的意见")
+    feedback.set_defaults(global_skill=[])
+    feedback.add_argument("--id", required=True)
+    feedback.add_argument("--phase", choices=("pre", "final"), required=True)
+    feedback.add_argument("--expected-sha256", required=True)
+    feedback.add_argument("--decision", choices=("accept", "changes_requested", "insufficient"),
+                          required=True)
+    feedback.add_argument("--reason", required=True)
     c = cmds.add_parser("check")
     c.add_argument("--ci", action="store_true", help="require explicit trusted base")
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
@@ -86,6 +95,7 @@ def parser():
 
 
 def main(args):
+    signing.isolate()
     cmd = args.command
     project = args.project.resolve()
     require(project.is_dir(), "missing_project")
@@ -100,16 +110,22 @@ def main(args):
     if cmd == "render":
         return knowledge.render(project, check=args.check)
     config = load(SOURCE / ".sge/project.json")
+    target = load(safe(project, ".sge/project.json"))
+    mode = review_mode(target)
+    baseline = review_mode(config)
     require(
         config["protocol"] == "proportional"
-        and load(safe(project, ".sge/project.json"))["protocol"] == "proportional",
+        and target["protocol"] == "proportional",
         "strict_protocol_requires_its_own_admission",
     )
+    if cmd == "start":
+        require(mode == baseline, "trusted_review_mode_mismatch")
+        require(mode == "service" or signing.CONFIG_PATH is None, "service_mode_not_selected")
     shared = skills.resolve(
         SOURCE,
         install=cmd == "setup",
         allow_missing_review=cmd in ("route", "start", "review-card", "resume", "note", "prepare",
-                                     "admit", "finish", "check"),
+                                     "admit", "finish", "feedback", "check"),
         offline=getattr(args, "offline", True),
         extras=config["optional_skills"] + getattr(args, "extra", []),
     )
@@ -156,6 +172,7 @@ def main(args):
             protocol=config["protocol"],
             classifier=classifier["classification"],
             git_root=(project / ".git").exists(),
+            signing=signing.status(project, SOURCE, target),
             review_tools=bool(
                 shutil.which("ssh-keygen")
                 and os.getenv("SGE_REVIEWERS")
@@ -179,8 +196,8 @@ def main(args):
         result["skill_sources"] = {name: identities[name] for name in result["skills"]}
         if cmd == "route":
             return dict(result, entries=routing.entries(result, shared))
-        return lifecycle.start(project, shared, SOURCE, args, result)
-    if cmd in ("check", "finish", "prepare"):
+        return lifecycle.start(project, shared, SOURCE, args, result, mode)
+    if cmd in ("check", "finish", "prepare", "feedback"):
         knowledge.render(project, check=True)
     if cmd == "check":
         return lifecycle.check(
