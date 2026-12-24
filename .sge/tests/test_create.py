@@ -119,6 +119,10 @@ class CreatorTests(unittest.TestCase):
         self.log = self.base / "gh.log"
         files = {
             "create.py": CREATOR.read_text(encoding="utf-8"),
+            "Update.command": "#!/bin/sh\n",
+            ".sge/update.py": "",
+            ".sge/tools/releases.py": "",
+            ".sge/tools/update_transaction.py": "",
             ".sge/tools/__init__.py": "",
             ".sge/tools/latest.py": REFRESH,
             ".sge/sge.py": SGE,
@@ -142,6 +146,7 @@ class CreatorTests(unittest.TestCase):
             path = self.src / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(data, encoding="utf-8")
+        (self.src / "Update.command").chmod(0o755)
         self.seal()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GH_"))}
         self.env.update(HOME=str(self.base), GIT_CONFIG_NOSYSTEM="1")
@@ -194,6 +199,8 @@ class CreatorTests(unittest.TestCase):
         )
         self.assertFalse(Path(trap).exists() or (self.base / "hook.log").exists())
         self.assertFalse(self.log.exists())
+        if os.name == "posix":
+            self.assertTrue((self.dst / "Update.command").stat().st_mode & 0o100)
         self.assertEqual((self.src / ".sge/skills.lock.json").read_text(), "old")
         self.assertEqual(self.git(self.dst, "rev-list", "--count", "HEAD"), "1")
         self.assertEqual(self.git(self.dst, "branch", "--show-current"), "main")

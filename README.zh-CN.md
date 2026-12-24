@@ -6,6 +6,8 @@
 
 [旧版 v0.2.1 ZIP，默认四项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.1/bm-sge-harness-v0.2.1.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
+**升级当前 APP 里的 Harness**，请在 macOS 双击该 APP 根目录的 `Update.command`。它会检查官方稳定版，有新版时列出差异、备份、升级并自检。无新版不写，遇冲突停下。旧预览包没有启动器，首次从独立新版包运行 `python3 -I -B .sge/update.py --target "../我的 APP"`。详见[首次迁移与保护范围](.sge/UPDATE.md)。
+
 **想要建仓当天的最新正式版**，请使用包含七项技能的当前源码或相应完整包。检查文件后在 macOS 双击 `Create.command`，在 Windows 双击 `Create.cmd`。按提示输入项目名并选择本地、私有或公开。需要 Git、Python 3.10 以上版本及网络，创建 GitHub 仓库还需要已登录的 GitHub CLI。系统不允许双击时可使用下方终端入口。
 
 **想直接在 GitHub 上开始**，点击上方模板链接。技能数量和版本取决于 GitHub 当前模板提交。需要七项时，请确认其中包含 `pdi`、`llm-artifact-evaluator` 和 `review-heuristics`。

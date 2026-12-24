@@ -6,6 +6,8 @@ A project template for people working with coding agents. Ask for a fix in plain
 
 [Previous v0.2.1 ZIP (four bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.1/bm-sge-harness-v0.2.1.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
+**Update Harness inside your app** by double-clicking `Update.command` in the app root on macOS. It checks the official stable release, shows the changes, backs up managed files, updates and verifies them. Conflicts stop the update. An up-to-date project stays untouched. For preview versions without the launcher, run `python3 -I -B .sge/update.py --target "../my app"` once from a separate, verified stable package. See the [update guide](.sge/UPDATE.md).
+
 **Latest stable skills at creation time** — use the current seven-skill source tree or its matching archive. Open `Create.command` on macOS or `Create.cmd` on Windows, or use the terminal below. Choose local, private or public. GitHub creation requires an authenticated GitHub CLI.
 
 **Start directly on GitHub** — the template link uses the snapshots in the current remote commit. Check for `pdi`, `llm-artifact-evaluator` and `review-heuristics` if you need all seven.

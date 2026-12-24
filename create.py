@@ -23,6 +23,10 @@ CORE = {
 }
 BUNDLED = CORE | {"pdi", "llm-artifact-evaluator", "review-heuristics"}
 REQUIRED = {
+    "Update.command",
+    ".sge/update.py",
+    ".sge/tools/releases.py",
+    ".sge/tools/update_transaction.py",
     HASHES,
     MANIFEST,
     "create.py",
@@ -34,6 +38,7 @@ REQUIRED = {
 }
 REQUIRED.update(f".sge/skills/{skill}/SKILL.md" for skill in BUNDLED)
 ROOT_FILES = {
+    "Update.command",
     "sync_skills.py",
     "create.py",
     "Create.command",
@@ -130,6 +135,9 @@ def files(root, source=False):
 
     walk(root)
     require(REQUIRED <= found, "模板不完整，请重新下载完整模板")
+    if os.name == "posix":
+        require((root / "Update.command").stat().st_mode & 0o100,
+                "Update.command 缺少执行权限，请核对官方 ZIP 的解压方式")
     names = json.loads((root / MANIFEST).read_bytes())
     require(
         isinstance(names, list)

@@ -29,6 +29,7 @@ TEMPLATE_ONLY = {
     ".sge/tools/latest.py",
 }
 STORE = ".sge-adoption"
+LAUNCHER = "Update.command"
 DOCS = {"AGENTS.md", "CLAUDE.md"}
 FIXED = DOCS | {
     ".github/workflows/sge-check.yml",
@@ -74,6 +75,7 @@ def _allowed(name):
         and "\0" not in name
         and (
             name in FIXED
+            or name == LAUNCHER
             or _seed(name)
             or (
                 path.parts[0] == ".sge"
@@ -205,7 +207,7 @@ def _check_bundle(target, base, incoming, conflicts):
 def _inventory(root):
     if not _path(root, ".sge").is_dir():
         raise ValueError("模板缺少 .sge 目录")
-    names = FIXED | SEEDS
+    names = FIXED | SEEDS | {LAUNCHER}
     dashboard = _path(root, "Dashboard")
     if dashboard.exists():
         names.update(f"Dashboard/{p.name}" for p in dashboard.iterdir() if p.name.endswith(".md"))
@@ -223,7 +225,10 @@ def _inventory(root):
                 names.add(name)
 
     walk(root / ".sge")
-    return {n: f for n in sorted(names) if (f := _read(root, n)) is not None} | bundle(root)
+    files = {n: f for n in sorted(names) if (f := _read(root, n)) is not None}
+    if LAUNCHER in files and not files[LAUNCHER].mode & stat.S_IXUSR:
+        raise ValueError("模板的 Update.command 缺少执行权限")
+    return files | bundle(root)
 
 
 def _split(data):
@@ -272,6 +277,9 @@ def _plan(source, target, previous, upgrade, conflicts, kept):
     for name in sorted(incoming.keys() | DOCS | base.keys() | {config}):
         new = incoming.get(name)
         old = _read(target, name)
+        if name == LAUNCHER and new and old and not old.mode & stat.S_IXUSR:
+            conflicts[name] = "已有升级入口不可执行，请核对文件归属和权限"
+            continue
         local = old.data if old else b""
         if name == config and old:
             try:
@@ -484,9 +492,18 @@ def _prune_empty(target, candidates):
             directory.rmdir()
 
 
-def _commit(target, head, previous, base, changes, rollback):
+def _verify_backup(target, revision, changes):
+    record = _history(target, revision)
+    for name, (old, _) in changes.items():
+        if old:
+            saved = _read(target, f"{STORE}/{revision}/before/{name}")
+            if not saved or saved.data != old.data or record["files"][name]["mode"] != old.mode:
+                raise ValueError(f"备份核验失败 {name}")
+
+
+def _commit(target, head, previous, base, changes, rollback, *, verify=None):
     store = _path(target, STORE)
-    if not store.exists():
+    if head is None:
         store.mkdir(mode=0o700)
         _write(store / ".gitignore", File(b"*\n", 0o600))
         _write(store / "HEAD", File(b"", 0o600))
@@ -495,35 +512,84 @@ def _commit(target, head, previous, base, changes, rollback):
     lock.mkdir(mode=0o700)
     done = []
     new_dirs = set()
+    revision = None
     try:
         _check_store(target)
         if _read(target, STORE + "/HEAD") != head:
             raise ValueError("基线已改变，请重新预览")
-        new_dirs = {n for n in _parents(changes) if not _path(target, n).exists()}
+        parents = {
+            p.as_posix() for n in changes if n.startswith(".sge/")
+            for p in PurePosixPath(n).parents if p.as_posix() not in (".", ".sge")
+        }
+        new_dirs = {n for n in parents if not _path(target, n).exists()}
         revision = (
             previous["previous"]
             if rollback
             else _backup(target, previous["id"], base, changes, new_dirs)
         )
+        if verify:
+            _verify_backup(target, revision, changes)
+            verify(False)
         for name, (old, new) in changes.items():
             if _read(target, name) != old:
                 raise ValueError(f"预览后文件已改变 {name}")
-            _write(_path(target, name), new)
             done.append(name)
-        # 只清理由本次操作创建或新版退役的空技能目录，避免改变还原后的树摘要。
+            _write(_path(target, name), new)
+        # 回滚只清理本次创建的空目录。升级只清理退役的空技能目录。
         candidates = (
-            set(previous.get("created_dirs", ())) & _parents(changes)
+            set(previous.get("created_dirs", ())) & parents
             if rollback else _parents(previous["base"]) - _parents(base)
         )
         _prune_empty(target, candidates)
-        _write(store / "HEAD", File(revision.encode(), 0o600))
+        if verify:
+            verify(True)
+            _verify_backup(target, revision, changes)
+        if _read(target, STORE + "/HEAD") != head:
+            raise ValueError("写入期间基线指针发生变化")
+        pointer = File(revision.encode(), 0o600)
+        _write(store / "HEAD", pointer)
+        if _read(target, STORE + "/HEAD") != pointer:
+            raise ValueError("写入后未能核对备份指针")
         return revision
-    except BaseException:
+    except BaseException as exc:
+        # 替换可能已经生效后才报错。仅撤销本次写入，不能把并发编辑覆盖回旧版。
+        failed = []
+        if revision is not None:
+            try:
+                pointer = _read(target, STORE + "/HEAD")
+                if pointer == File(revision.encode(), 0o600):
+                    _write(store / "HEAD", head)
+                if _read(target, STORE + "/HEAD") != head:
+                    failed.append(STORE + "/HEAD")
+            except Exception:
+                failed.append(STORE + "/HEAD")
         for name in reversed(done):
             old, new = changes[name]
-            if _read(target, name) == new:
-                _write(_path(target, name), old)
-        _prune_empty(target, new_dirs)
+            try:
+                if _read(target, name) == new:
+                    _write(_path(target, name), old)
+                if _read(target, name) != old:
+                    failed.append(name)
+            except Exception:
+                failed.append(name)
+        try:
+            _prune_empty(target, new_dirs)
+        except (OSError, ValueError):
+            failed.extend(sorted(new_dirs))
+        if verify and done:
+            # 逆序恢复过程中，先已恢复的路径仍可能被其他进程修改。
+            try:
+                verify(False)
+                if _read(target, STORE + "/HEAD") != head:
+                    failed.append(STORE + "/HEAD")
+            except Exception as error:
+                failed.append(str(error))
+        if failed:
+            raise ValueError(
+                f"{exc}。回滚未完整恢复 {', '.join(failed)}，请保留 {STORE}/{revision} 人工核对"
+            ) from exc
+        if verify and done:
+            raise ValueError(f"{exc}。已回滚并核对原文件和权限，备份见 {STORE}/{revision}") from exc
         raise
     finally:
         lock.rmdir()
