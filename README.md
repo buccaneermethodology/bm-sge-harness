@@ -1,10 +1,10 @@
-# BM-SGE-Harness · Seven-skill development version
+# BM-SGE-Harness · v0.3.0 stable
 
 A project template for people working with coding agents. Ask for a fix in plain language. The agent should select the relevant skills, reproduce the problem and leave evidence for an independent reviewer and the next contributor.
 
 [中文快速入门](README.zh-CN.md) · [Team roles](kb/docs/strategy/Strategy_Human_AI_Development.md) · [Delivery policy](kb/docs/strategy/Strategy_Capability_Delivery.md) · [Task history](Dashboard/Sessions.md)
 
-[Previous v0.2.1 ZIP (four bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.1/bm-sge-harness-v0.2.1.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[Download v0.3.0 ZIP (seven bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.3.0/bm-sge-harness-v0.3.0.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
 **Update Harness inside your app** by double-clicking `Update.command` in the app root on macOS. It checks the official stable release, shows the changes, backs up managed files, updates and verifies them. Conflicts stop the update. An up-to-date project stays untouched. For preview versions without the launcher, run `python3 -I -B .sge/update.py --target "../my app"` once from a separate, verified stable package. See the [update guide](.sge/UPDATE.md).
 
@@ -66,7 +66,7 @@ flowchart TD
 - Already use trusted SSH? Try `python3 create.py my-app --private --ssh` (or replace `--private` with `--public`). SSH must authenticate as the same account. The repository creation API still needs the scopes above.
 - **If interactive preflight fails**, choose `1` for local only, `2` to check again over SSH, or Return to exit. Non-interactive commands exit with a nonzero status and no project created. GitHub can still reject a request after preflight.
 
-**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. This source tree includes seven and the v0.2.1 ZIP defaults to four. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
+**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. The v0.3.0 ZIP includes all seven skills. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
 
 ## If creation or upload stops
 
@@ -105,7 +105,7 @@ Look for `ready: true` and `git_root: true`. Review the files, licenses and proj
 - **Existing project?** From a separate clean template, preview `python3 .sge/sge.py adopt --target ../product --dry-run`. Use `upgrade` from a clean newer template for a managed project. Review [conflicts and rollback](.sge/ADOPTION.md) before applying changes.
 - **Independent review matters.** Configure [trusted signers](.sge/REVIEW.md) before closing governed tasks. Deployment, publishing and sharing data each require appropriate permission.
 
-## Preview limits
+## What verification covers
 
 Run `python3 .sge/sge.py check` for working tree changes or add `--base <commit>` for committed work. CI checks the candidate with trusted baseline tools and skills only. Configure merge protection separately. Automatic selection is experimental. Host instruction loading and native skill discovery vary. Cross-host validation is incomplete. Observable checks cannot establish compliance with every instruction or business correctness.
 
@@ -115,7 +115,7 @@ Detailed guides are in Chinese. Choose your product license separately.
 
 ## Maintaining the seven bundled skills
 
-This source tree includes `pdi`, `llm-artifact-evaluator` and `review-heuristics` by default. Use `--review-target behavior`, `state` or `result` for review cards. Verify the assigned role and the original digest with `review-card` on receipt and before returning findings. See the [handoff guide](.sge/REFERENCE.md#审查任务卡). The v0.2.1 ZIP still bundles four. GitHub templates reflect the commit on GitHub. Repairs use the original four governance skills. Work types `pdi` and `evaluation` each select the corresponding specialist. Existing `--extra` arguments and `optional_skills` lists remain compatible. On upgrade, matching former add-ons are retained and missing ones are added. Resolve incomplete or modified copies before applying. See [migration and rollback](.sge/ADOPTION.md).
+This source tree includes `pdi`, `llm-artifact-evaluator` and `review-heuristics` by default. Use `--review-target behavior`, `state` or `result` for review cards. Verify the assigned role and the original digest with `review-card` on receipt and before returning findings. See the [handoff guide](.sge/REFERENCE.md#审查任务卡). The earlier v0.2.1 ZIP bundles four. GitHub templates reflect the commit on GitHub. Repairs use the original four governance skills. Work types `pdi` and `evaluation` each select the corresponding specialist. Existing `--extra` arguments and `optional_skills` lists remain compatible. On upgrade, matching former add-ons are retained and missing ones are added. Resolve incomplete or modified copies before applying. See [migration and rollback](.sge/ADOPTION.md).
 
 Run these commands in a clean, independent Harness template checkout.
 

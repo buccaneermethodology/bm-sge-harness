@@ -1,10 +1,10 @@
-# BM-SGE-Harness · 七项技能开发版
+# BM-SGE-Harness · v0.3.0 稳定版
 
 把开发约定、任务记录和七项技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
 
 [English](README.md) · [协作分工](kb/docs/strategy/Strategy_Human_AI_Development.md) · [如何验收](kb/docs/strategy/Strategy_Capability_Delivery.md) · [任务登记](Dashboard/Sessions.md)
 
-[旧版 v0.2.1 ZIP，默认四项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.2.1/bm-sge-harness-v0.2.1.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[下载 v0.3.0 完整 ZIP，默认七项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.3.0/bm-sge-harness-v0.3.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
 **升级当前 APP 里的 Harness**，请在 macOS 双击该 APP 根目录的 `Update.command`。它会检查官方稳定版，有新版时列出差异、备份、升级并自检。无新版不写，遇冲突停下。旧预览包没有启动器，首次从独立新版包运行 `python3 -I -B .sge/update.py --target "../我的 APP"`。详见[首次迁移与保护范围](.sge/UPDATE.md)。
 
@@ -14,7 +14,7 @@
 
 ## macOS 下载后打不开？
 
-如果双击 `Create.command` 提示“Apple 无法验证”，请先确认 ZIP 来自上方官方发布页，核对下载文件的 SHA-256 并检查脚本。来源不明、文件损坏或系统提示恶意软件时请停止。确认可信后，以下两种方法任选一种。
+如果双击 `Create.command` 或 `Update.command` 提示“Apple 无法验证”，请先确认 ZIP 来自上方官方发布页，核对下载文件的 SHA-256 并检查脚本。来源不明、文件损坏或系统提示恶意软件时请停止。确认可信后，以下两种方法任选一种。
 
 - **继续双击打开。** 关闭提示，进入“系统设置 → 隐私与安全性”，在“安全性”中找到刚被拦截的 `Create.command`，点“仍要打开”并确认。找不到按钮时，重新双击一次后立即查看。[Apple 操作说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)
 - **用终端启动。** 如果把完整发布包解压到了“下载”目录，打开“终端”，复制这一行并按回车。它会询问项目名和可见性，直接回车默认只建本地项目。
@@ -66,7 +66,7 @@ flowchart TD
 - 已配置可信 SSH 时，可用 `python3 create.py my-app --private --ssh`（公开用 `--public`）。必须核实 SSH 登录的是同一账号，仍需上述建仓 API 权限。
 - **交互预检失败**时，按 `1` 只建本地，按 `2` 改用 SSH 重新检查，直接回车退出。非交互命令预检失败以非零状态退出，项目尚未创建。预检通过也可能被 GitHub 拒绝。
 
-**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。当前源码包含七项，上方 v0.2.1 ZIP 默认四项。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
+**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。v0.3.0 ZIP 默认包含七项技能。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
 
 ## 创建或上传中断怎么办？
 
@@ -105,7 +105,7 @@ python3 .sge/sge.py route --work repair
 - **已有项目或需要升级。** 从独立、干净的新模板运行 `python3 .sge/sge.py adopt --target ../product --dry-run` 预览接入。已有接入基线时用 `upgrade`。按[接入与回滚](.sge/ADOPTION.md)审阅差异和冲突，再决定是否应用。
 - **复核与发布。** 自检通过只说明本地基础检查通过。关闭受治理任务前需配置[独立复核身份](.sge/REVIEW.md)并完成验收。发布、生产写入和外发数据另查授权。
 
-## 预览版能验证什么
+## 检查范围与限制
 
 `python3 .sge/sge.py check` 检查工作区变化，已提交的变化用 `check --base <起始提交>`。持续集成（CI）只用受信基线的工具和技能检查候选。管理员需另行配置合并保护。各开发工具加载指令和发现技能的顺序可能不同，自动选用仍在试验中，跨宿主验证尚未完成。检查结果不能证明 Agent 遵循了全部指令或业务结果正确。
 
@@ -113,7 +113,7 @@ python3 .sge/sge.py route --work repair
 
 ## 维护者如何检查和同步技能
 
-当前源码随附七项技能，其中审查启发式按[审查对象和任务卡](.sge/REFERENCE.md#审查任务卡)选用。已发布的 v0.2.1 ZIP 仍默认四项，GitHub 模板以远端实际提交为准。问题改进任务用 `--work pdi`，产物评估用 `--work evaluation`，无专项审查对象的普通修复仍选用四项治理技能。见[原选装项目迁移办法](.sge/ADOPTION.md#从四项默认技能迁移到七项)。
+当前源码随附七项技能，其中审查启发式按[审查对象和任务卡](.sge/REFERENCE.md#审查任务卡)选用。旧版 v0.2.1 ZIP 默认四项，GitHub 模板以远端实际提交为准。问题改进任务用 `--work pdi`，产物评估用 `--work evaluation`，无专项审查对象的普通修复仍选用四项治理技能。见[原选装项目迁移办法](.sge/ADOPTION.md#从四项默认技能迁移到七项)。
 
 在独立的 Harness 模板仓库根目录运行 [sync_skills.py](sync_skills.py)。需要 Python 3.10 以上、Git 和访问 GitHub 公共接口的网络。默认不使用账号或令牌。
 

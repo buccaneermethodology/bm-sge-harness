@@ -2,7 +2,7 @@
 
 > 由 [JSON 源文件](../../data/strategy/strategy_human_ai_development.json) 生成，请在源文件中修改。返回[策略目录](../../../.sge/KNOWLEDGE.md)。
 
-- 版本 1.1 · 模板 v0.2.1 预览版 · 状态 `template`
+- 版本 1.1 · 模板 v0.3.0 稳定版 · 状态 `template`
 - 责任人为项目维护者
 - 模板协作约定，供项目维护者确认适用范围
 - 具体项目的贡献指南、职责分工和已批准的任务决定优先
