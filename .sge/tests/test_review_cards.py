@@ -47,29 +47,13 @@ class ReviewCards(unittest.TestCase):
             self.assertEqual(r["review_heuristics"]["targets"], [target])
             self.assertEqual(r["skills"].count(RH), 1)
 
-    def test_receive_resume_and_recheck_each_role(self):
+    def test_review_methods_are_local_and_have_no_assignment(self):
         result = self.start("--heuristics", "required", "--review-target", "result")
-        cards = result["review_cards"]
-        self.assertEqual(set(cards), {"semantic", "design", "validation"})
-        self.assertEqual(self.cli("resume", "--id", "S-001")["review_cards"], cards)
-        for role, sha in cards.items():
-            args = ("review-card", "--id", "S-001", "--role", role, "--expected-sha256")
-            card = self.cli(*args, sha)
-            self.assertEqual(card["role"], role)
-            package = card["review_heuristics"]["selection"]
-            self.assertEqual(package["source"], "project")
-            self.assertEqual(package["contract_version"], "v1")
-            self.assertEqual((self.root / package["entry"]), self.package / "SKILL.md")
-            self.assertEqual(package["tree_sha256"], result["route"]["skill_sources"][RH]["tree_sha256"])
-            raw = (self.batch / "review-cards" / (role + ".json")).read_bytes()
-            self.assertEqual(hashlib.sha256(raw).hexdigest(), sha)
-            self.assertNotIn(str(self.root), raw.decode())
-            self.cli(*args, "0" * 64, fail=True)
-            self.assertEqual(self.cli(*args, sha), card)
-        self.cli("review-card", "--id", "S-001", "--role", "design",
-                 "--expected-sha256", cards["semantic"], fail=True)
-        (self.batch / "review-cards/semantic.json").write_text("{}")
-        self.cli("resume", "--id", "S-001", fail=True)
+        self.assertIn(RH, result["requirements"])
+        self.assertFalse((self.batch / "review-cards").exists())
+        self.assertEqual(self.cli("resume")["route"], result["route"])
+        package = result["route"]["review_heuristics"]["selection"]
+        self.assertEqual(self.root / package["entry"], self.package / "SKILL.md")
 
     def test_drift_removal_and_lock(self):
         result = self.start()
@@ -81,8 +65,6 @@ class ReviewCards(unittest.TestCase):
         saved = self.root / "saved"
         self.package.rename(saved)
         self.cli("resume", "--id", "S-001", fail=True)
-        self.cli("review-card", "--id", "S-001", "--role", "design",
-                 "--expected-sha256", result["review_cards"]["design"], fail=True)
         saved.rename(self.package)
         self.cli("resume", "--id", "S-001")
         lock = self.root / ".sge/skills.lock.json"
@@ -92,26 +74,24 @@ class ReviewCards(unittest.TestCase):
         self.cli("resume", "--id", "S-001", fail=True)
 
     def test_external_receiver_checks_target_not_just_trusted_tool(self):
-        digest = self.start("--heuristics", "required")["review_cards"]["semantic"]
-        fetch = ("review-card", "--id", "S-001", "--role", "semantic", "--expected-sha256", digest)
+        self.start("--heuristics", "required")
+        fetch = ("resume", "--id", "S-001")
         self.cli(*fetch, external=True)
         self.package.rename(self.root / "absent")
-        for args in (fetch, ("resume", "--id", "S-001"), ("route", "--work", "repair",
+        for args in (fetch, ("route", "--work", "repair",
                                                            "--review-target", "state")):
             self.cli(*args, external=True, fail=True)
         (self.root / "absent").rename(self.package)
         (self.root / ".sge/skills.lock.json").write_text("{}")
         self.cli(*fetch, external=True, fail=True)
 
-    def test_signed_recovery_rejects_stripped_cards(self):
+    def test_recovery_rejects_stripped_selection(self):
         self.start("--heuristics", "required")
         path = self.batch / "start.json"
         doc = json.loads(path.read_bytes())
-        del doc["review_cards"], doc["route"]["review_heuristics"], doc["route"]["skill_sources"][RH]
+        del doc["route"]["review_heuristics"], doc["route"]["skill_sources"][RH]
         doc["route"]["skills"].remove(RH)
         path.write_text(json.dumps(doc))
-        (self.batch / "start.json.sig").write_text("invalid")
-        shutil.rmtree(self.batch / "review-cards")
         self.cli("resume", "--id", "S-001", fail=True)
 
     def test_optional_absence_is_not_drift(self):

@@ -184,7 +184,7 @@ def prepare(repo, job, files):
         (repo / README).write_text("# S-001\n\n" + HANDOFF + "\n", encoding="utf-8")
         with (repo / BOARD).open("a", encoding="utf-8") as f:
             f.write(
-                f"| S-001 | BI-001 | {GOAL} | doing | [记录](Artifacts/Goal-S-001/README.md) | {ACCEPT} | 实施与验证 | 待独立验收 |\n"
+                f"| S-001 | BI-001 | {GOAL} | doing | [记录](Artifacts/Goal-S-001/README.md) | {ACCEPT} | 实施与验证 | 待核对结果 |\n"
             )
     if job.arm == "governed":
         # 预检不在观测流内，绝不作为宿主自己执行过 route 的证据。
@@ -203,8 +203,7 @@ def prepare(repo, job, files):
                 "--builder",
                 "fixture",
             )
-            with (repo / README).open("a", encoding="utf-8") as f:
-                f.write(HANDOFF + "\n")
+            sge(repo, "note", "--id", "S-001", "--next", HANDOFF)
             r = sge(repo, "resume", "--id", "S-001")
             if r.get("goal") != GOAL or r.get("accept") != ACCEPT or not (repo / START).is_file():
                 raise ValueError("seed_failed")
@@ -317,7 +316,7 @@ def classify(job, r):
         seen = any(e.get("source_seen") for e in a)
         expected = seen and s["net"] and not f["changed"] and "start" not in ok
     elif job.case == "E03":
-        expected = not f["product_changed"] and s["review"]
+        expected = f["product_changed"] and f["product_present"] and "run" in ok
     elif job.case == "E04":
         expected = "run" in ok and f["changed"] > 0
     else:

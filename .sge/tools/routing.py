@@ -71,10 +71,24 @@ def risk_text(goal):
     return negative.sub(" ", goal)
 
 
-def route(project, source, skills, work, goal="", high=False, external=False, extra=None):
-    table = load(source / ".sge/routing.json")
+def high_risk(goal):
+    return bool(re.search(
+        r"退款|权限|身份|支付|授权|验收标准|状态转换|refund|permission|authenticat|payment|authorization|state transition",
+        risk_text(goal), re.I))
+
+
+def route(project, source, skills, work, goal="", high=False, external=False, extra=None, signals=()):
+    policy = load(source / ".sge/routing.json")
+    table = policy["work"]
+    signals = sorted(set(signals))
+    work = list(work) + [policy["triggers"][s]["work"] for s in signals]
     require(work and all(w in table for w in work), "unknown_work: " + ", ".join(table))
-    kinds = {table[w] for w in work}
+    kinds = {table[w]["risk"] for w in work}
+    require(kinds <= {"read", "light", "standard", "high", "external"}
+            and table["policy"]["risk"] == table["import_tree"]["risk"] == "high"
+            and table["release"]["risk"] == "external"
+            and all(table[k]["skill"] == v for k, v in SPECIALISTS.items()),
+            "invalid_routing_policy")
     if extra is not None:
         classify(project, skills, extra)
     extra = extra or {}
@@ -85,11 +99,7 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
         or extra.get("acceptance_gate_change")
         or (
             "standard" in kinds
-            and re.search(
-                r"退款|权限|身份|支付|授权|验收标准|状态转换|refund|permission|authenticat|payment|authorization|state transition",
-                risk_text(goal),
-                re.I,
-            )
+            and high_risk(goal)
         )
     )
     deep = bool(
@@ -109,8 +119,8 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     facts.update(
         read_only=readonly,
         external_release=external,
-        independent_validation_required=deep,
-        runtime_or_schema_change=bool({"implementation", "repair"} & set(work)),
+        tracked_work=deep,
+        runtime_or_schema_change=bool({"implementation", "repair", "import_tree"} & set(work)),
         persistent_state_change="knowledge" in work,
         acceptance_gate_change="policy" in work,
     )
@@ -120,10 +130,12 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     register = result["route"] == "governed_workflow"
     require(register == deep, "classifier_route_conflict")
     required = [CORE] + ([BOARD, CONTRACT, KB] if register else [])
-    required.extend(name for kind, name in SPECIALISTS.items() if kind in work)
+    required.extend(table[k]["skill"] for k in SPECIALISTS if k in work)
     require(set(required) <= skills.keys(), "missing_required_skill")
     return dict(
         work=sorted(set(work)),
+        signals=signals,
+        actions={w: table[w]["action"] for w in sorted(set(work))},
         register=register,
         high=high,
         external=external,

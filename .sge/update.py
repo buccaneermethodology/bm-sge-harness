@@ -151,7 +151,7 @@ def _preview(report):
         print("差异检查通过。", flush=True)
 
 
-def run(target, *, apply=True):
+def run(target, *, apply=True, with_strategies=False):
     target = adoption._root(target)
     require(target == SOURCE or not (target.is_relative_to(SOURCE) or SOURCE.is_relative_to(target)),
             "首次迁移请使用与 APP 分开的官方包")
@@ -187,7 +187,7 @@ def run(target, *, apply=True):
         creator_baseline(old, new, target)
         report = update_transaction.upgrade(
             old, new, target, apply=apply, preview=_preview,
-            check=lambda: _installed(new, target, latest))
+            check=lambda: _installed(new, target, latest), with_strategies=with_strategies)
         require(not report["conflicts"], "已停止，未应用更新。请先保留定制，核对冲突路径与官方旧版。")
         if not apply:
             print("仅预览，项目未改动。")
@@ -200,9 +200,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", default=SOURCE, type=Path, help="没有启动器的旧 APP 根目录")
     parser.add_argument("--dry-run", action="store_true", help="只检查并预览，不应用")
+    parser.add_argument("--with-strategies", action="store_true",
+                        help="同步未经本地修改的官方策略 JSON 和对应阅读页")
     args = parser.parse_args()
     try:
-        run(args.target, apply=not args.dry_run)
+        run(args.target, apply=not args.dry_run, with_strategies=args.with_strategies)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, RuntimeError, tarfile.TarError,
             subprocess.SubprocessError) as exc:
         print(f"升级停止。{exc}", file=sys.stderr)

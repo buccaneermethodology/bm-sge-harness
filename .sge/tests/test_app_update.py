@@ -167,3 +167,17 @@ class ApplicationUpdate(unittest.TestCase):
             with self.assertRaises((ValueError, OSError)):
                 update.run(self.app)
             self.assertEqual(snapshot(self.app), before)
+
+    def test_explicit_strategy_update_and_original_rollback(self):
+        name = "kb/data/strategy/strategy_human_ai_development.json"
+        for root in (self.old, self.app):
+            (root / name).write_text("old")
+        (self.app / name).write_text("custom")
+        with self.assertRaisesRegex(ValueError, "停止"):
+            update.run(self.app, with_strategies=True)
+        self.assertEqual((self.app / name).read_text(), "custom")
+        (self.app / name).write_text("old")
+        update.run(self.app, with_strategies=True)
+        self.assertEqual((self.app / name).read_bytes(), (ROOT / name).read_bytes())
+        self.assertTrue(adoption.adopt(ROOT, self.app, rollback=True, apply=True)["applied"])
+        self.assertEqual((self.app / name).read_text(), "old")

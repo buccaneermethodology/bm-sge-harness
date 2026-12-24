@@ -164,7 +164,7 @@ def _plan(target, prior, incoming, history, reasons):
     return changes, kept, snapshot, base
 
 
-def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check):
+def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_strategies=False):
     old, new, target = map(ad._root, (old, new, target))
     require(type(apply) is bool, "apply 必须为布尔值")
     for a, b in ((old, new), (old, target), (new, target)):
@@ -176,6 +176,13 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check):
     require(head or not store.exists(), "缺少接入历史指针，请保留备份并核对")
     previous = ad._history(target, head.data.decode("ascii") if head else "")
     prior, incoming = _inventory(old), _inventory(new)
+    if with_strategies:
+        # 仅在显式选择时，将两份策略和对应阅读页作为一个整体纳入三方比对与回滚。
+        for name in ad.FIXED:
+            if name.startswith("kb/"):
+                before, after = _file(old, name), _file(new, name)
+                require(before and after, "缺少原版或新版策略 " + name)
+                prior[name], incoming[name] = before, after
     require(ad.LAUNCHER in incoming and incoming[ad.LAUNCHER].mode & 0o100,
             "新版升级入口缺失或不可执行")
     reasons = {}

@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
 from tools import board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
-from tools import signing  # noqa: E402
+from tools import journal, inventory  # noqa: E402
 from tools.common import call, load, safe, require, review_mode, script  # noqa: E402
 
 
@@ -37,6 +37,8 @@ def parser():
         p = cmds.add_parser(command)
         p.add_argument("--review-target", choices=review_cards.TARGETS, action="append", default=[])
         p.add_argument("--heuristics", choices=("required", "optional"), default="optional")
+        p.add_argument("--finding", action="store_true", help="需核查反馈并改进")
+        p.add_argument("--generated-artifact", action="store_true", help="需评价模型产物")
         p.add_argument("--work", nargs="+", required=True)
         p.add_argument("--high", action="store_true")
         p.add_argument("--external", action="store_true")
@@ -44,7 +46,48 @@ def parser():
         p.add_argument("--goal", required=command == "start", default="")
     p.add_argument("--track", default="BI-001")
     p.add_argument("--builder", required=True)
-    p.add_argument("--accept", required=True)
+    p.add_argument("--accept", required=True, action="append", help="每个独立验收项重复一次")
+    p.add_argument("--source", default="首次任务要求")
+    p.add_argument("--counterexample")
+    p.add_argument("--stage", help="跨任务共享的阶段名称")
+    p.add_argument("--authorization", help="已有对外操作授权的来源和范围")
+    p.add_argument("--target", help="获准操作的实际对象")
+    p.add_argument("--from-handoff", type=Path)
+    p.add_argument("--handoff-sha256")
+    p.add_argument("--level", choices=journal.LEVELS, default="local")
+    cmds.add_parser("strategy-check", help="核对策略完整性和项目采纳声明")
+    cmds.add_parser("overview", help="按主线和阶段列出任务、决定和产物")
+    scan = cmds.add_parser("inspect-import", help="只读比较上游 Git 清单与目标仓")
+    scan.add_argument("--upstream", type=Path, required=True)
+    scan.add_argument("--ref", default="HEAD")
+    scan.add_argument("--into", required=True)
+    for name in ("amend", "record", "handoff"):
+        entry = cmds.add_parser(name)
+        entry.add_argument("--id", required=True)
+        if name == "handoff":
+            continue
+        entry.add_argument("--owner")
+        if name == "record":
+            entry.add_argument("--item", required=True)
+            entry.add_argument("--outcome", choices=("passed", "failed", "blocked"), required=True)
+            for field in ("entry", "input", "observed", "evidence"):
+                entry.add_argument("--" + field, required=True)
+            entry.add_argument("--before", help="修复前现象或实验对照")
+            entry.add_argument("--counterexample")
+        else:
+            change = entry.add_mutually_exclusive_group(required=True)
+            change.add_argument("--accept")
+            change.add_argument("--defer", metavar="ITEM")
+            entry.add_argument("--replaces", metavar="ITEM")
+            entry.add_argument("--decision", help="批次内的授权决定原件")
+            entry.add_argument("--because", required=True)
+            entry.add_argument("--source", required=True)
+            entry.add_argument("--counterexample")
+            entry.add_argument("--level", choices=journal.LEVELS, default="local")
+            entry.add_argument("--authorization")
+            entry.add_argument("--target")
+            entry.add_argument("--high", action="store_true")
+            entry.add_argument("--external", action="store_true")
     p.add_argument("--contract", help="existing machine contract directory")
     p.add_argument("--scope", action="append", default=[], help="allowed path pattern, repeatable")
     for command in ["adopt", "upgrade"]:
@@ -54,36 +97,22 @@ def parser():
         group.add_argument("--apply", action="store_true")
         group.add_argument("--dry-run", action="store_true")
         p.add_argument("--rollback", action="store_true")
-    for command in ["resume", "note", "admit", "finish", "prepare"]:
+    for command in ["resume", "note", "continue", "finish"]:
         p = cmds.add_parser(command)
         p.add_argument("--id", required=command != "resume")
         if command == "note":
             p.add_argument("--next", required=True)
-    p.add_argument("--phase", choices=["pre", "final"], default="final")
-    p.add_argument("--reviewer", required=True)
-    p.add_argument("--reason", help="手工模式需写理由，服务模式可选填关注点")
-    p.add_argument("--kb", choices=["updated", "unchanged"])
-    p.add_argument("--evidence", help="path inside this task batch")
-    for label in ("entry", "input", "expected", "observed"):
-        p.add_argument("--" + label, help="actual execution fact for final review")
-    feedback = cmds.add_parser("feedback", help="独立复核方给出对指定原件的意见")
-    feedback.set_defaults(global_skill=[])
-    feedback.add_argument("--id", required=True)
-    feedback.add_argument("--phase", choices=("pre", "final"), required=True)
-    feedback.add_argument("--expected-sha256", required=True)
-    feedback.add_argument("--decision", choices=("accept", "changes_requested", "insufficient"),
-                          required=True)
-    feedback.add_argument("--reason", required=True)
+            p.add_argument("--owner")
+    p.add_argument("--kb", choices=["updated", "unchanged"], help="可选，核对实际知识源变化")
+    history = cmds.add_parser("verify-history", help="仅查验旧任务签名")
+    history.add_argument("--id", required=True)
+    history.add_argument("--phase", choices=["start", "pre", "feedback", "final"], default="final")
     c = cmds.add_parser("check")
     c.add_argument("--ci", action="store_true", help="require explicit trusted base")
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
-    card = cmds.add_parser("review-card")
-    card.add_argument("--id", required=True)
-    card.add_argument("--role", choices=review_cards.ROLES, required=True)
-    card.add_argument("--expected-sha256", required=True)
     cmds.add_parser("render").add_argument("--check", action="store_true")
     cmds.add_parser("kb-check").add_argument("--request", type=Path, required=True)
-    for name in ("route", "start", "review-card", "resume", "note", "prepare", "admit", "finish", "kb-check"):
+    for name in ("route", "start", "continue", "resume", "note", "record", "amend", "handoff", "finish", "kb-check"):
         cmds.choices[name].add_argument(
             "--global-skill",
             action="append",
@@ -95,7 +124,10 @@ def parser():
 
 
 def main(args):
-    signing.isolate()
+    # 不连接旧签署服务，也不把服务身份传给工具。
+    if os.environ.pop("SGE_SIGNING_CONFIG", None) is not None:
+        os.environ.pop("SSH_AUTH_SOCK", None)
+        os.environ.pop("SSH_AGENT_PID", None)
     cmd = args.command
     project = args.project.resolve()
     require(project.is_dir(), "missing_project")
@@ -109,23 +141,22 @@ def main(args):
         )
     if cmd == "render":
         return knowledge.render(project, check=args.check)
+    if cmd == "strategy-check":
+        knowledge.render(project, check=True)
+        return knowledge.adoption_status(project)
     config = load(SOURCE / ".sge/project.json")
     target = load(safe(project, ".sge/project.json"))
     mode = review_mode(target)
-    baseline = review_mode(config)
+    review_mode(config)
     require(
         config["protocol"] == "proportional"
         and target["protocol"] == "proportional",
         "strict_protocol_requires_its_own_admission",
     )
-    if cmd == "start":
-        require(mode == baseline, "trusted_review_mode_mismatch")
-        require(mode == "service" or signing.CONFIG_PATH is None, "service_mode_not_selected")
     shared = skills.resolve(
         SOURCE,
         install=cmd == "setup",
-        allow_missing_review=cmd in ("route", "start", "review-card", "resume", "note", "prepare",
-                                     "admit", "finish", "feedback", "check"),
+        allow_missing_review=cmd not in ("setup", "doctor"),
         offline=getattr(args, "offline", True),
         extras=config["optional_skills"] + getattr(args, "extra", []),
     )
@@ -137,6 +168,13 @@ def main(args):
             "global_override_requires_local_task",
         )
     shared, identities = skills.select(SOURCE, shared, overrides)
+    if cmd == "verify-history":
+        from tools.reviews import verify_history
+        return verify_history(project, board.batch(project, args.id), args.id, args.phase)
+    if cmd == "inspect-import":
+        return inventory.compare(project, args.upstream.resolve(), args.ref, args.into, config)
+    if cmd == "overview":
+        return lifecycle.overview(project, SOURCE, shared)
     if cmd == "kb-check":
         require(not overrides or overrides == [routing.KB], "unexpected_global_skill")
         return knowledge.verify_delta(project, shared[routing.KB], args.request.resolve())
@@ -167,18 +205,15 @@ def main(args):
             subprocess.run(["git", "init", "-q", "--template="], cwd=project, check=True)
         return dict(
             ready=True,
+            strategy=knowledge.adoption_status(project),
             version=config["version"],
             skills={k: str(v) for k, v in shared.items()},
             protocol=config["protocol"],
             classifier=classifier["classification"],
             git_root=(project / ".git").exists(),
-            signing=signing.status(project, SOURCE, target),
-            review_tools=bool(
-                shutil.which("ssh-keygen")
-                and os.getenv("SGE_REVIEWERS")
-                and os.getenv("SGE_BUILDERS")
-            ),
-            note="Review trust, owner permissions and business results are separate checks.",
+            review_mode=mode,
+            signatures_required=False,
+            note="按任务证据收尾。旧签名仅供 verify-history 按需查验。",
         )
     if cmd in ("route", "start"):
         result = routing.route(
@@ -187,17 +222,18 @@ def main(args):
             shared,
             args.work,
             args.goal,
-            args.high,
-            args.external,
+            args.high or getattr(args, "level", "") in ("index", "commit", "remote"),
+            args.external or getattr(args, "level", "") == "remote",
             load(args.facts) if args.facts else None,
+            [key for key in ("finding", "generated_artifact") if getattr(args, key)],
         )
         review_cards.choose(project, SOURCE, shared, result, args)
         require(set(overrides) <= set(result["skills"]), "unused_global_skill")
         result["skill_sources"] = {name: identities[name] for name in result["skills"]}
         if cmd == "route":
             return dict(result, entries=routing.entries(result, shared))
-        return lifecycle.start(project, shared, SOURCE, args, result, mode)
-    if cmd in ("check", "finish", "prepare", "feedback"):
+        return lifecycle.start(project, shared, SOURCE, args, result)
+    if cmd in ("check", "finish"):
         knowledge.render(project, check=True)
     if cmd == "check":
         return lifecycle.check(

@@ -1,6 +1,6 @@
 # 知识库维护与增量核验
 
-- [人和 AI 怎样一起开发](../kb/docs/strategy/Strategy_Human_AI_Development.md)讲清谁负责决定、实施、授权与独立验收。[编辑策略及 Mermaid 组织图](../kb/data/strategy/strategy_human_ai_development.json)
+- [人和 AI 怎样一起开发](../kb/docs/strategy/Strategy_Human_AI_Development.md)讲清谁负责决定、实施、授权与收尾。[编辑策略及 Mermaid 组织图](../kb/data/strategy/strategy_human_ai_development.json)
 - [怎样交付一项可验证的能力](../kb/docs/strategy/Strategy_Capability_Delivery.md)用导出文件举例，说明风险、正反例和结论边界。[编辑交付策略](../kb/data/strategy/strategy_capability_delivery.json)
 
 ## 每项任务先看实际影响
@@ -9,12 +9,12 @@
 
 | 情形 | 如何核验 |
 | --- | --- |
-| 新仓还没有真实 Git 基线 | 先审初版来源、授权与适用范围，重建阅读页并按风险独立复核。增量核验尚不可用。不能造提交、填占位摘要、拿候选当旧版或代写批准、复核来取通过。 |
-| 沿用轻量约定 | 在原任务中写明范围、差异、影响判断、正反例、授权与残留问题。由未参与实施的复核者核对原件并留下独立结论。使用已有的任务和复核入口，无需为了这一条改用整套机器合同。 |
+| 新仓还没有真实 Git 基线 | 先审初版来源、授权与适用范围，重建阅读页并核对证据边界。增量核验尚不可用。不能造提交、填占位摘要、拿候选当旧版或代写批准、复核来取通过。 |
+| 沿用轻量约定 | 在原任务中写明范围、差异、影响判断、正反例、授权与残留问题。执行者核对原件并留下结论。使用已有的任务入口，无需为了这一条改用整套机器合同。 |
 | 已采用完整机器合同 | 按项目合同核验实际基线和候选，使用指定的受信输入与独立复核。下方命令可单独核对知识增量。若项目另有签名、范围或收尾检查，继续履行。 |
-| 高风险规则变化 | 必须核验知识影响。先确认规则负责人、变更授权和禁止行为，再对照新旧规则核对允许、拒绝和兼容路径。按项目已采用的方式独立核验。缺少必需基线、权限或证据时保留待处理，不得在机器检查失败后改走轻量路径。 |
+| 高风险规则变化 | 必须核验知识影响。先确认规则负责人、变更授权和禁止行为，再对照新旧规则核对允许、拒绝和兼容路径。由执行者按项目已采用的方式核验。缺少必需基线、权限或证据时保留待处理，不得在机器检查失败后改走轻量路径。 |
 
-任务里的 `updated` / `unchanged` 用来说明知识源是否有改动。独立检查器的 `complete` / `no_update` 表达另一件事，即已申报的变化是否有证据支持相应处置。两者不能互填。任务登记、签名、产品验收和发布授权各自按原约定执行。
+任务里的 `updated` / `unchanged` 用来说明知识源是否有改动。独立检查器的 `complete` / `no_update` 表达另一件事，即已申报的变化是否有证据支持相应处置。两者不能互填。任务登记、产品验收和发布授权各自按原约定执行。
 
 ## 重建策略阅读页
 
@@ -25,9 +25,13 @@ python3 -B .sge/sge.py render
 python3 -B .sge/sge.py render --check
 ```
 
-`render(root: Path, *, check=False) -> dict` 只管理上面两对固定文件。按源文件顺序输出 UTF-8 和 LF，返回 `status`、`check`、`files`、`changed`。只读检查发现缺页或任一字节不一致会抛出 `ValueError`，不改文件。先核对手工改动是否应移入 JSON，再生成。项目自有知识和其他索引仍用原有工具检查。这里不解析 Mermaid 语法，也不判断业务主张是否成立。
+`render(root: Path, *, check=False) -> dict` 管理上面两对固定文件。新版交付策略的 `work_routes` 正文从 `.sge/routing.json` 重建，修改规则后执行 `render` 会同步此段及阅读页；只读检查拒绝漂移。旧格式缺节时仍能渲染，`strategy-check` 另报[采纳缺口](JOURNAL.md)。按源文件顺序输出 UTF-8 和 LF，返回 `status`、`check`、`files`、`changed`。只读检查发现缺页或任一字节不一致会抛出 `ValueError`，不改文件。先核对手工改动是否应移入 JSON，再生成。项目自有知识和其他索引仍用原有工具检查。这里不解析 Mermaid 语法，也不判断业务主张是否成立。
 
 ## 独立调用知识增量检查器
+
+本节仅适用于项目另行采用的 KB Builder v1 机器合同。日常任务和知识变更使用 `record`、`finish` 和 `check`，无需提供下述复核原件，也无需签名。
+
+本节仅说明另行采用外部知识增量合同的项目。`kb-check` 不属于日常任务必经步骤，`finish` 不调用它。
 
 `verify_delta(root: Path, skill: Path, request: Path) -> dict` 位于 [knowledge.py](tools/knowledge.py)。`root` 是实际项目的 Git 根。`skill` 默认指向已核验的 `.sge/skills/doc-system-kb-builder`，独立核验可由受信基线提供该技能目录，含 `scripts/check_kb_delta.py` 和四份 v1 合同。`request` 是项目内普通 JSON 文件，可给绝对路径或相对于根的路径。不要将不可信分支提供的脚本或证据当作受信输入。
 

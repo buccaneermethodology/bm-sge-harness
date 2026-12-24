@@ -138,6 +138,44 @@ def _page(key, data):
     return "\n".join(lines) + "\n"
 
 
+
+REQUIRED = {
+    "human_ai_development": {"roles", "selection", "sources", "scope", "change", "risk",
+                             "execution", "review", "closeout", "knowledge", "adoption"},
+    "capability_delivery": {"agreement", "risk", "work_routes", "verification", "knowledge",
+                            "decision", "skill_sources", "continuation"},
+}
+PROJECT_FIELDS = ("source_repository", "validation_command", "review_process", "owner",
+                  "exceptions", "decision_source")
+
+
+def work_routes(policy):
+    rows = ["同一份[任务规则](../../../.sge/routing.json)用于命令分类和下列清单。"]
+    for key, row in policy["work"].items():
+        skill = "，另用 `" + row["skill"] + "`" if "skill" in row else ""
+        rows.append(f"- `{key}`（{row['risk']}）{row['action']}{skill}。")
+    for key, row in policy["triggers"].items():
+        rows.append("- " + row["when"] + "，传入 `--" + key.replace("_", "-") +
+                    "` 自动追加 `" + row["work"] + "`。")
+    return rows
+
+
+def adoption_status(root):
+    """报告项目声明的缺口。渲染、项目采纳、授权与业务验收分别表达。"""
+    gaps = []
+    for key, required in REQUIRED.items():
+        data = _json(_local(root, f"kb/data/strategy/strategy_{key}.json").read_bytes())
+        missing = required - {s["id"] for s in data["sections"]}
+        gaps.extend(key + "." + k for k in sorted(missing))
+    path = _local(root, "kb/data/project_adoption.json")
+    local = _json(path.read_bytes()) if path.is_file() else {}
+    missing = [k for k in PROJECT_FIELDS if not _line(local.get(k))
+               or local[k].strip().casefold() in {"待确认", "未知", "tbd", "todo", "-", "..."}]
+    return dict(rendered=True, missing_sections=gaps, missing_project_fields=missing,
+                status="incomplete" if gaps or missing else "declared",
+                approved=False, note="请核对项目声明的来源，工具不执行声明中的命令或授予权限。")
+
+
 def render(root: Path, *, check=False) -> dict:
     """只读检查逐字节比较全部阅读页。普通模式仅替换发生变化的页。"""
     root = Path(root).resolve()
@@ -146,6 +184,18 @@ def render(root: Path, *, check=False) -> dict:
         source = _local(root, f"kb/data/strategy/strategy_{key}.json")
         _require(source.is_file(), f"缺少策略源文件：{source.relative_to(root)}")
         data = _json(source.read_bytes())
+        if key == "capability_delivery" and (root / ".sge").is_dir():
+            policy = _json(_local(root, ".sge/routing.json").read_bytes())
+            for section in data["sections"]:
+                if section["id"] != "work_routes":
+                    continue
+                expected = work_routes(policy)
+                if section["body"] != expected:
+                    if check:
+                        raise ValueError("KB-ROUTE-DRIFT 任务表与项目规则不一致")
+                    section["body"] = expected
+                    pages[str(source.relative_to(root))] = (json.dumps(
+                        data, ensure_ascii=False, indent=2) + "\n").encode()
         pages[f"kb/docs/strategy/{name}"] = _page(key, data).encode("utf-8")
     changed = []
     for rel, content in pages.items():

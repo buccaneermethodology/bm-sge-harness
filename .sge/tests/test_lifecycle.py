@@ -1,4 +1,4 @@
-"""Run with a verified SGE_HOME. No network. Generate temporary reviewer identities."""
+"""Run with a verified SGE_HOME. No network. No signing tools required."""
 
 import json
 import os
@@ -21,16 +21,8 @@ class Lifecycle(unittest.TestCase):
         shutil.copytree(ROOT, self.root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
         self.env = os.environ.copy()
         self.env.pop("CI", None)
-        self.builder = self.folder / "developer"
-        self.run_cmd("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.builder)
-        builders = self.folder / "builders"
-        builders.write_text("developer " + self.builder.with_suffix(".pub").read_text())
-        self.env["SGE_BUILDERS"] = str(builders)
-        self.key = self.folder / "test-key"
-        self.signers = self.folder / "trusted"
-        self.env["SGE_REVIEWERS"] = str(self.signers)
-        self.run_cmd("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.key)
-        self.signers.write_text("independent " + self.key.with_suffix(".pub").read_text())
+        for name in ("SGE_BUILDERS", "SGE_REVIEWERS", "SGE_SIGNING_CONFIG"):
+            self.env.pop(name, None)
         self.run_cmd("git", "init", "-q")
         self.commit()
         self.src = self.root / "app.py"
@@ -40,6 +32,7 @@ class Lifecycle(unittest.TestCase):
             "Preserve every row",
             "--accept",
             "Two in, two out. Empty input returns empty.",
+            "--counterexample", "Empty input cannot add rows.",
             "--builder",
             "developer",
             "--work",
@@ -64,13 +57,13 @@ class Lifecycle(unittest.TestCase):
 
     def cli(self, *args, fail=None):
         command = [sys.executable, ".sge/sge.py"]
-        if getattr(self, "legacy", False):
+        if getattr(self, "legacy", False) is True:
             command = [
                 sys.executable,
                 "-B",
                 "-c",
                 "import sys,runpy; sys.path.insert(0,'.sge'); from tools import lifecycle; "
-                "lifecycle.limits=lambda *a,**k: None; runpy.run_path('.sge/sge.py',run_name='__main__')",
+                "lifecycle.limits=lambda *a,**k: 'unchanged'; runpy.run_path('.sge/sge.py',run_name='__main__')",
             ]
         p = subprocess.run(
             [*command, *args],
@@ -84,40 +77,12 @@ class Lifecycle(unittest.TestCase):
             self.assertIn(fail, p.stdout)
         return json.loads(p.stdout)
 
-    def sign(self, phase="final", kb="unchanged", sid="S-001"):
-        start = self.root / "Dashboard/Artifacts" / ("Goal-" + sid) / "start.json"
-        if not start.with_suffix(".json.sig").exists():
-            self.run_cmd("ssh-keygen", "-Y", "sign", "-n", "bm-sge", "-f", self.builder, start)
-        args = [
-            "prepare",
-            "--id",
-            sid,
-            "--phase",
-            phase,
-            "--reviewer",
-            "independent",
-            "--reason",
-            "Reviewed cases, full scope and source. No stable knowledge changed.",
-        ]
-        if phase == "final":
-            args.extend(
-                [
-                    "--kb",
-                    kb,
-                    "--evidence",
-                    "test.log",
-                    "--entry",
-                    "python3 test.py",
-                    "--input",
-                    "two rows, empty list",
-                    "--expected",
-                    "both preserved",
-                    "--observed",
-                    "both preserved",
-                ]
-            )
-        res = self.cli(*args)
-        self.run_cmd("ssh-keygen", "-Y", "sign", "-n", "bm-sge", "-f", self.key, res["statement"])
+    def capture(self, sid="S-001", fail=None):
+        return self.cli("record", "--id", sid, "--item", "R1", "--outcome", "passed",
+                        "--entry", "python3 test.py", "--input", "two rows, empty list",
+                        "--observed", "both preserved", "--evidence", "test.log",
+                        "--before", "last row absent", "--counterexample", "empty adds no rows",
+                        fail=fail)
 
     def test_project_priority_and_scoped_override(self):
         name = "dashboard-governance"
@@ -204,20 +169,24 @@ class Lifecycle(unittest.TestCase):
             self.assertTrue(self.cli("route", "--work", "repair", "--goal", goal)["high"], goal)
         self.assertTrue(self.cli("route", "--work", "repair", "--goal", plain[0], "--high")["high"])
 
-    def legacy_signed_case(self, kb, error):
+    def invalid_completion_case(self, kb, error):
         # A previous local checker accepted the claim. Trusted finish and CI must recheck.
         self.ev.write_text("recorded run")
         self.legacy = True
-        self.sign(kb=kb)
+        self.capture()
+        table = self.root / "Dashboard/Sessions.md"
+        page = self.ev.parent / "README.md"
+        open_row, draft = table.read_bytes(), page.read_bytes()
         self.cli("finish", "--id", "S-001")
         self.legacy = False
-        table = self.root / "Dashboard/Sessions.md"
-        done = table.read_bytes()
-        table.write_bytes(done.replace(b"| done |", b"| doing |"))
+        done, closed = table.read_bytes(), page.read_bytes()
+        table.write_bytes(open_row)
+        page.write_bytes(draft)
         self.commit()
         for args in [("finish", "--id", "S-001"), ("check", "--ci", "--base", "HEAD~1")]:
             if args[0] == "check":
                 table.write_bytes(done)
+                page.write_bytes(closed)
             p = subprocess.run(
                 [sys.executable, "-I", "-B", ROOT / ".sge/sge.py", "--project", self.root, *args],
                 env=self.env,
@@ -236,22 +205,22 @@ class Lifecycle(unittest.TestCase):
         (self.root / "manual").mkdir()
         (self.root / "manual/export.md").write_text("Preserve every row")
         self.ev.write_text("manual matches approved examples")
-        self.sign()
+        self.capture()
         self.cli("finish", "--id", "S-001")
         self.commit()
         self.cli("check", "--ci", "--base", "HEAD~1")
 
-    def test_signed_report_only(self):
+    def test_report_only(self):
         self.cli("start", *self.scope)
         for name in ["report.md", "output.log", "results.json", "report.html", "test_only.py"]:
             (self.root / name).write_text("nothing implemented")
-        self.legacy_signed_case("unchanged", "missing_product_change")
+        self.invalid_completion_case("unchanged", "missing_product_change")
 
-    def test_signed_placeholder_knowledge(self):
+    def test_placeholder_knowledge(self):
         self.cli("start", *self.scope)
         (self.root / "openapi.yaml").write_text("version: 2")
         (self.root / "kb/data/notes.txt").write_text("")
-        self.legacy_signed_case("updated", "knowledge_change_required")
+        self.invalid_completion_case("updated", "knowledge_change_required")
 
     def test_knowledge_binding(self):
         prior = self.root / "kb/data/unrelated.json"
@@ -270,23 +239,10 @@ class Lifecycle(unittest.TestCase):
         ]:
             if data is not None:
                 note.write_text(json.dumps(data))
-            self.cli(
-                "prepare",
-                "--id",
-                "S-001",
-                "--reviewer",
-                "independent",
-                "--reason",
-                "review",
-                "--kb",
-                "updated",
-                "--evidence",
-                "test.log",
-                fail="knowledge_change_required",
-            )
+            self.cli("finish", "--id", "S-001", fail="knowledge_change_required")
         note.write_text('{"sources":["openapi.yaml"],"impact":"Use the v2 export endpoint."}')
         self.ev.write_text("two rows passed")
-        self.sign(kb="updated")
+        self.capture()
         self.cli("finish", "--id", "S-001")
         self.commit()
         self.cli("check", "--ci", "--base", "HEAD~1")
@@ -333,21 +289,8 @@ class Lifecycle(unittest.TestCase):
         self.src.write_text("def rows(xs): return list(xs)")
         self.ev.write_text("two rows and empty passed")
         self.cli("check", fail="pending")
-        self.cli(
-            "prepare",
-            "--id",
-            "S-001",
-            "--reviewer",
-            "developer",
-            "--reason",
-            "ok",
-            "--kb",
-            "unchanged",
-            "--evidence",
-            "test.log",
-            fail="self_review",
-        )
-        self.sign()
+        self.cli("finish", "--id", "S-001", fail="unresolved_requirements")
+        self.capture()
         self.cli("finish", "--id", "S-001")
         self.cli("check")
         self.commit()
@@ -359,18 +302,15 @@ class Lifecycle(unittest.TestCase):
         self.cli("start", *self.scope)
         self.src.write_text("pass")
         self.ev.write_text("original")
-        self.sign()
+        self.capture()
         self.src.write_text("modified")
         self.cli("finish", "--id", "S-001", fail="candidate")
 
     def test_semantic(self):
         self.cli("start", *self.scope, "--high")
-        self.cli("admit", "--id", "S-001", fail="pre")
-        self.sign("pre")
-        self.cli("admit", "--id", "S-001")
         self.src.write_text("pass")
         self.ev.write_text("sample")
-        self.sign()
+        self.capture()
         self.cli("finish", "--id", "S-001")
         self.cli("check")
 
@@ -388,7 +328,7 @@ class Lifecycle(unittest.TestCase):
         self.cli("start", *self.scope)
         self.src.write_text("candidate")
         self.ev.write_text("real run")
-        self.sign()
+        self.capture()
         self.src.write_text("NOT reviewed")
         self.run_cmd("git", "add", "app.py")
         self.src.write_text("candidate")
@@ -406,48 +346,21 @@ class Lifecycle(unittest.TestCase):
         self.src.write_text("unregistered")
         self.cli("start", *self.scope)
         self.ev.write_text("already done")
-        self.cli(
-            "prepare",
-            "--id",
-            "S-001",
-            "--reviewer",
-            "independent",
-            "--reason",
-            "review",
-            "--kb",
-            "unchanged",
-            "--evidence",
-            "test.log",
-            fail="missing_product_change",
-        )
+        self.cli("finish", "--id", "S-001", fail="missing_product_change")
 
-    def test_spoofed_reviewer_with_builder_key(self):
+    def test_optional_legacy_service_has_no_effect(self):
+        self.env["SGE_SIGNING_CONFIG"] = "not-a-service"
         self.cli("start", *self.scope)
         self.src.write_text("new")
-        self.ev.write_text("tracked")
-        self.key = self.builder
-        self.signers.write_text("independent " + self.builder.with_suffix(".pub").read_text())
-        self.sign()
-        self.cli("finish", "--id", "S-001", fail="self_review_key_alias")
+        self.ev.write_text("two rows retained")
+        self.capture()
+        self.assertFalse(self.cli("finish", "--id", "S-001")["independent_review"])
 
-    def test_signed_scope_and_missing_facts(self):
+    def test_scope_and_missing_facts(self):
         self.cli("start", *self.scope, "--scope", "src/*")
         self.src.write_text("out of scope")
         self.ev.write_text("some content")
-        self.cli(
-            "prepare",
-            "--id",
-            "S-001",
-            "--reviewer",
-            "independent",
-            "--reason",
-            "review",
-            "--kb",
-            "unchanged",
-            "--evidence",
-            "test.log",
-            fail="outside_scope",
-        )
+        self.cli("finish", "--id", "S-001", fail="outside_scope")
 
     def test_unsupported_report(self):
         self.cli(
@@ -462,22 +375,9 @@ class Lifecycle(unittest.TestCase):
             "developer",
         )
         self.ev.write_text("passed")
-        self.cli(
-            "prepare",
-            "--id",
-            "S-001",
-            "--reviewer",
-            "independent",
-            "--reason",
-            "review",
-            "--kb",
-            "unchanged",
-            "--evidence",
-            "test.log",
-            fail="execution_facts_required",
-        )
+        self.cli("finish", "--id", "S-001", fail="unresolved_requirements")
 
-    def test_external_pre_review_requires_authority(self):
+    def test_external_action_requires_authority(self):
         self.cli(
             "start",
             "--work",
@@ -486,56 +386,34 @@ class Lifecycle(unittest.TestCase):
             "deploy",
             "--accept",
             "test only",
+            "--counterexample", "never deploy outside the fixture",
             "--builder",
             "developer",
         )
-        self.cli(
-            "prepare",
-            "--id",
-            "S-001",
-            "--phase",
-            "pre",
-            "--reviewer",
-            "independent",
-            "--reason",
-            "check target",
-            fail="external_authority_missing",
-        )
+        self.ev.write_text("actual output")
+        self.capture(fail="external_authority_missing")
 
     def test_knowledge_required(self):
         self.cli("start", *self.scope)
         self.src.write_text("new")
         (self.root / "openapi.yaml").write_text("changed")
-        self.cli(
-            "prepare",
-            "--id",
-            "S-001",
-            "--reviewer",
-            "independent",
-            "--reason",
-            "review",
-            "--kb",
-            "unchanged",
-            "--evidence",
-            "test.log",
-            fail="knowledge_change_required",
-        )
+        self.cli("finish", "--id", "S-001", fail="knowledge_change_required")
 
     def test_approved_knowledge_change(self):
         self.cli("start", *self.scope)
         self.src.write_text("new")
         (self.root / "kb/data/export.json").write_text('{"preserve":"all rows"}')
         self.ev.write_text("actual run")
-        self.sign(kb="updated")
+        self.capture()
         self.cli("finish", "--id", "S-001")
         self.cli("check")
 
-    def test_signed_tasks_can_combine(self):
+    def test_tasks_can_combine(self):
         for sid, name in [("S-001", "a.py"), ("S-002", "b.py")]:
             self.cli("start", *self.scope)
             (self.root / name).write_text("changed")
             (self.ev.parent.parent / ("Goal-" + sid) / "test.log").write_text("run for " + name)
-            self.sign(sid=sid)
+            self.capture(sid=sid)
             self.cli("finish", "--id", sid)
             self.commit()
         self.assertEqual(len(self.cli("check", "--ci", "--base", "HEAD~2")["ownership"]), 2)
@@ -549,7 +427,7 @@ class Lifecycle(unittest.TestCase):
         self.cli("start", *self.scope)
         path = self.root / "Dashboard/Sessions.md"
         path.write_text(path.read_text().replace("| doing |", "| done |"))
-        self.cli("check", fail="pending_final_review")
+        self.cli("check", fail="missing_completion")
 
     def test_existing_copy_edit_but_no_new_report(self):
         readme = self.root / "README.md"
@@ -559,33 +437,14 @@ class Lifecycle(unittest.TestCase):
         (self.root / "docs/report.md").write_text("experiment without registration")
         self.cli("check", fail="untracked_work")
 
-    def test_missing_builder_identity_blocks_review(self):
+    def test_no_signatures_or_keys(self):
         self.cli("start", *self.scope)
         self.src.write_text("change")
-        self.ev.write_text("output")
-        self.env.pop("SGE_BUILDERS")
-        self.cli(
-            "prepare",
-            "--id",
-            "S-001",
-            "--reviewer",
-            "independent",
-            "--reason",
-            "review",
-            "--kb",
-            "unchanged",
-            "--evidence",
-            "test.log",
-            "--entry",
-            "run test",
-            "--input",
-            "a",
-            "--expected",
-            "a",
-            "--observed",
-            "a",
-            fail="untrusted_reviewers",
-        )
+        self.ev.write_text("actual output")
+        self.capture()
+        self.cli("finish", "--id", "S-001")
+        self.assertFalse(list(self.ev.parent.glob("*.sig")))
+        self.cli("check")
 
     def test_high_risk_authorization_cannot_drift(self):
         self.cli(
@@ -596,6 +455,7 @@ class Lifecycle(unittest.TestCase):
             "deploy",
             "--accept",
             "test only",
+            "--counterexample", "never deploy outside the fixture",
             "--builder",
             "developer",
         )
@@ -612,9 +472,10 @@ class Lifecycle(unittest.TestCase):
                 )
             )
         )
-        self.sign("pre")
+        self.ev.write_text("real output")
+        self.capture()
         grant.write_text(grant.read_text().replace("fixture", "other"))
-        self.cli("admit", "--id", "S-001", fail="review_binding_mismatch")
+        self.cli("finish", "--id", "S-001", fail="authority_reference_changed")
 
     def test_staged_delete_recreated(self):
         self.src.write_text("old")

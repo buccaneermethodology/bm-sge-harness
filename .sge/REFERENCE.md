@@ -8,11 +8,13 @@
 | route | 只读任务分类，返回风险、需要的技能及其已核验入口。不会登记、批准或执行外部动作。 |
 | start | 先运行 route 的同一分类器，核对任务归属并建立执行记忆，记录开工时的 Git 身份、既有工作和规则，返回新编号及下一步。 |
 | resume、note | 读取原目标、实际变化、证据和下一步，或维护下一步。恢复不会重新认定旧结论有效。 |
-| prepare | 主 Agent 提交实际候选。服务模式返回待审原件路径和 `sha256`，`--reason` 可选，仅作关注点。手工模式仍需填写理由。 |
-| feedback | [服务模式下独立复核方给意见](REVIEW.md#日常由两个-agent-协作)。指定 `--id`、`--phase pre` 或 `final`、`--expected-sha256`、`--decision accept`、`changes_requested` 或 `insufficient` 及具体的 `--reason`。不更新任务完成状态。 |
-| admit、finish | 主 Agent 分别[核实前审和结束任务](REVIEW.md)，两种方式均重验身份与证据。 |
+| overview、strategy-check | 汇总主线、阶段、任务、决定和产物，或分开报告策略与项目声明缺口。 |
+| record、amend | [逐项记录结果、补充或变更要求](JOURNAL.md)。新任务须逐项记录后才能收尾。 |
+| inspect-import、handoff | [预检源码导入、从干净起点接续受控动作](JOURNAL.md)。 |
+| finish | 按原件、变更清单、实际证据和候选收尾。自动判断知识源是否有变，也可传 `--kb updated` 或 `--kb unchanged` 对照。 |
+| continue、verify-history | [沿用旧编号继续任务或单独查验历史签名](REVIEW.md)。 |
 | render、kb-check | [重建策略或核验已采纳的知识增量合同](KNOWLEDGE.md)。 |
-| check | 从工作区或指定基线反向核对登记、变更、证据和复核结果。 |
+| check | 从工作区或指定基线反向核对登记、变更、证据和收尾结果。 |
 | adopt、upgrade | [从受信模板预览接入、升级与回滚](ADOPTION.md)。 |
 
 ## 一个修复任务
@@ -23,12 +25,12 @@
 # 仅在需要预判时单独执行 route。
 python3 .sge/sge.py start --work repair --goal '修复导出时漏掉最后一行的问题' \
   --builder developer --track BI-001 \
-  --accept '运行导出入口，两行完整输出、空列表保持空。只改导出模块和相关测试，复测边界并由独立人员审查。'
+  --accept '运行导出入口，两行完整输出、空列表保持空。只改导出模块和相关测试，复测边界。'
 python3 .sge/sge.py resume --id S-001
 python3 .sge/sge.py note --id S-001 --next '已复现，开发者接下来修复并复测'
 ```
 
-原约定允许选用 `--scope 'src/*' --scope 'tests/*'` 约束路径。涉及已采用的机器合同用 `--contract` 指向项目内合同包。保留完整验收清单，避免只写实现方法。修改后将输入、命令、预期、实际输出及失败记录保存在本次任务目录，按[复核说明](REVIEW.md)继续。
+原约定允许选用 `--scope 'src/*' --scope 'tests/*'` 约束路径。涉及已采用的机器合同用 `--contract` 指向项目内合同包。每个验收项各传一次 `--accept`，高风险和外部任务须在 start 给 `--counterexample`。保留完整验收清单，避免只写实现方法。修改后将输入、命令、预期、实际输出及失败记录保存在本次任务目录，按[逐项记录](JOURNAL.md)继续。
 
 ## 怎样选任务
 
@@ -49,28 +51,10 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 
 同一提交范围内不同任务可以分别负责不同路径。涉及同一文件的连续变更分开检查并合并，冲突会报错。每个任务在干净、独立的工作区进行，避免把用户待提交工作一并认领。已有工作写入起点，不会自动成为任务产出。预先存在的业务规则改动不能用补登记隐藏。
 
-默认交付分为项目指引和可观察检查两层。工具可以验证文件、输入类型、签名和关联关系，不能证明前审发生的真实物理时间、用户授权真伪、模型是否理解了规则或业务期望是否正确。对于重要项目，请由宿主保护审查身份、控制写入时点并配置分支保护。
+工具核对文件、输入、来源和关联，不能证明授权真伪或业务期望是否正确。只有 `verify-history` 使用旧公钥。项目仍可使用自己的 Git 保护规则。
 
-## 审查任务卡
+## 审查启发式
 
-新模板默认附带七项技能。遇到用户行为、状态变化或结果有效性的审查对象，负责分派的 Agent 在 `route` 或 `start` 明确加上可重复的 `--review-target behavior`、`--review-target state` 或 `--review-target result`。工具也会识别目标中的部分明确表达，例如“撤销”“保存后”“结果有效性”。自动识别不能覆盖所有描述。一般咨询、导航、纯润色无需派卡。明确要求必用时加 `--heuristics required`。
+遇到用户行为、状态变化或结果有效性问题，可以在 `route` 或 `start` 使用 `--review-target behavior`、`state` 或 `result`。工具也会识别部分明确表达。返回 `ready` 表示项目锁和工具入口可用。按入口选择反例和对照，无需另派审核者或交接任务卡。只有明确传 `--heuristics required` 才将该方法列入必须留证的专项动作。
 
-```sh
-python3 .sge/sge.py route --work repair --review-target state
-python3 .sge/sge.py start --work repair --review-target state --heuristics required \
-  --goal '保存后重开丢失编辑内容' --accept '分别核对修改前后及保存失败的重开结果' --builder developer
-```
-
-首次登记在任务目录的 `review-cards/` 写入 `semantic`、`design`、`validation` 三张 Harness 卡片。将返回的 `review_cards` 摘要和对应角色单独交给接收者，优先交给独立语义审查者。摘要随任务原件纳入实施者签名。保留原始可信值，不能用收到的待审文件重新计算期望值。接收、恢复和交回前都要按原角色和摘要复验。以下变量分别填首次登记的任务号与该角色的原始摘要。
-
-```sh
-python3 .sge/sge.py review-card --id "$TASK" --role semantic --expected-sha256 "$SHA"
-python3 .sge/sge.py resume --id "$TASK"
-```
-
-已有实施者签名时，恢复与接收需要设置项目外的 `SGE_BUILDERS` 名单并验证原件签名。未签署的 `resume` 只能核对当前记录的一致性，不能证明首次选择。始终用单独保存的原始摘要运行 `review-card`，缺原始摘要时暂停交接。用外置工具签发或接收已选包卡片时同时核对目标项目锁和目标目录。
-
-Harness 用项目锁核准包来源、提交、入口和整树摘要，并调用 SGE 的 `verify_package` 检查身份及约定。卡片使用 Harness 的 `harness_review_card_v1`。该入口不调用会拒绝项目锁的独立选包流程，不接受全局替换或外部路径。与原生 SGE 任务卡不能混用。
-
-- `ready` 表示能读取该包。只从返回的 `selection.entry` 阅读，按入口指引选择方法，回传承诺、反例、对照、反证与未决项。卡片本身不证明审查已经完成。
-- 默认可选，首次选择时仅整个目录缺失可记作 `optional_unavailable`，明确告知未使用并继续普通审查。后续恢复不会自行补选。必需时缺包、残缺、内容改变、卡片被改或锁冲突均停止相关步骤，保留现场并恢复获准版本后复验。安装、离线自检和创建仍严格要求七项齐全。
+首次可选时若整包缺失，返回 `optional_unavailable`，恢复时不自动补选。选中后入口或来源漂移、目录残缺或锁冲突会阻断相关操作。安装、离线自检和创建仍检查全部七项技能。不得以全局副本替换项目中的审查启发式。

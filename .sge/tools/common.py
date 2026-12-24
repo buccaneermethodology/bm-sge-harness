@@ -15,9 +15,10 @@ def require(condition, message):
 
 
 def review_mode(config):
-    mode = config.get("review_mode", "manual")
-    require(mode in ("manual", "service"), "invalid_review_mode: manual or service")
-    return mode
+    # 旧配置可以原样保留，不再选择签署逻辑。
+    require(config.get("review_mode", "evidence") in ("manual", "service", "evidence"),
+            "invalid_review_mode: use evidence or omit review_mode")
+    return "evidence"
 
 
 def encoded(value):

@@ -1,13 +1,68 @@
 {
-  "consult": "read",
-  "copy": "light",
-  "repair": "standard",
-  "implementation": "standard",
-  "experiment": "standard",
-  "research": "standard",
-  "knowledge": "standard",
-  "evaluation": "standard",
-  "pdi": "standard",
-  "policy": "high",
-  "release": "external"
+  "work": {
+    "consult": {
+      "risk": "read",
+      "action": "一次只读咨询，直接回答"
+    },
+    "copy": {
+      "risk": "light",
+      "action": "小幅文案调整，核对实际差异"
+    },
+    "repair": {
+      "risk": "standard",
+      "action": "同例复现问题，修复后复验并检查相邻入口"
+    },
+    "implementation": {
+      "risk": "standard",
+      "action": "从真实入口验证实现、失败路径和产品差异"
+    },
+    "experiment": {
+      "risk": "standard",
+      "action": "保留输入、对照组、观测结果和实验限制"
+    },
+    "research": {
+      "risk": "standard",
+      "action": "核对版本、原始来源和结论边界"
+    },
+    "knowledge": {
+      "risk": "standard",
+      "action": "核对知识来源、影响和阅读页同步"
+    },
+    "evaluation": {
+      "risk": "standard",
+      "action": "评价结构化产物，核对样本、依据和反例",
+      "skill": "llm-artifact-evaluator"
+    },
+    "pdi": {
+      "risk": "standard",
+      "action": "核查问题、根因、修复和防止复发的办法",
+      "skill": "pdi"
+    },
+    "policy": {
+      "risk": "high",
+      "action": "变更前核对规则、反例和兼容边界"
+    },
+    "release": {
+      "risk": "external",
+      "action": "核实授权对象和有效期，发布后回读远端证据"
+    },
+    "snapshot": {
+      "risk": "standard",
+      "action": "在项目外核对来源和文件，预览目标仓风险"
+    },
+    "import_tree": {
+      "risk": "high",
+      "action": "从清晰基线核对目标仓正式纳入的内容"
+    }
+  },
+  "triggers": {
+    "finding": {
+      "work": "pdi",
+      "when": "收到需要核查和改进的问题清单"
+    },
+    "generated_artifact": {
+      "work": "evaluation",
+      "when": "需评价模型生成的结构化产物"
+    }
+  }
 }

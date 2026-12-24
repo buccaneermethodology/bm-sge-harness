@@ -157,3 +157,20 @@ def light_edit(root, path, ref):
         if s.startswith((b"+", b"-")) and not s.startswith((b"+++", b"---"))
     ]
     return bool(lines) and len(lines) <= 8 and sum(map(len, lines)) <= 1024 and b"```" not in patch
+
+
+def task_delta(root, record):
+    """升级已经独立提交时，保留原产品起点，不把已提交的工具迁移认领为旧任务成果。"""
+    original = delta(root, record["baseline"])
+    boundary = record.get("upgrade_head")
+    if not boundary:
+        return original
+    require("legacy_start" in record, "unexpected_upgrade_boundary")
+    git(root, "merge-base", "--is-ancestor", record["baseline"]["head"], boundary)
+    git(root, "merge-base", "--is-ancestor", boundary, "HEAD")
+    current = paths(root, boundary)
+    from .adoption import DOCS, FIXED, LAUNCHER
+    return {
+        p: val for p, val in original.items()
+        if p in current or not (p.startswith(".sge/") or p in DOCS | FIXED | {LAUNCHER})
+    }

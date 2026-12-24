@@ -1,0 +1,381 @@
+"""从开工原件与追加记录重建任务。收尾、展示和检查共用同一回放。"""
+import re
+from pathlib import Path
+from urllib.parse import quote
+
+from . import board, inventory, routing, changes
+from .common import digest, encoded, load, require, safe, write
+
+LEVELS = ("local", "snapshot", "index", "commit", "remote")
+PAGES = {"Goal.md", "Execution.md", "Closeout.md", "README.md"}
+LABEL = dict(local="本地", snapshot="快照", index="正式索引", commit="提交", remote="远端")
+OUTCOME = dict(passed="已执行，报告通过", failed="失败", blocked="受阻", pending="待验证",
+               deferred="获准延期，未实现", replaced="已变更")
+SYSTEM = PAGES | {"completion.json", "continuation", "start.json", "final.json", "pre.json", "admitted.json", "authorization.json",
+                  "pre.request.json", "final.request.json", "events", "review-cards", "feedback"}
+
+
+def filled(*values):
+    return all(isinstance(v, str) and v.strip() and v.strip().casefold() not in
+               {"待填", "占位", "todo", "tbd", "...", "…", "-", "无", "n/a"} for v in values)
+
+
+def evidence(dest, name):
+    require(filled(name) and Path(name).parts and Path(name).as_posix() == name
+            and Path(name).parts[0].casefold() not in {p.casefold() for p in SYSTEM}
+            and not name.endswith(".sig"), "execution_evidence_required")
+    path = safe(dest, name)
+    require(path.is_file() and path.stat().st_nlink == 1, "missing_evidence: " + name)
+    raw = path.read_bytes()
+    require(raw.strip() and raw.strip() not in (b"{}", b"[]", b"null"), "empty_evidence: " + name)
+    if path.suffix.lower() in (".md", ".txt", ".log"):
+        lines = [s.strip() for s in raw.decode().splitlines()]
+        require(any(filled(s) and not s.startswith(("#", "```", "<!--"))
+                    and re.search(r"\w", s) and s.casefold() not in
+                    ("pass", "ok", "done", "passed", "通过", "已完成") for s in lines),
+                "evidence_body_required: " + name)
+    return digest(raw)
+
+
+def initial(args, route, baseline):
+    plan = dict(version=1, stage=args.stage, source=args.source, counterexample=args.counterexample,
+                level=args.level, criteria=args.accept, predecessor=None,
+                authorization=args.authorization, target=args.target)
+    require(filled(*args.accept, args.source) and (not args.stage or filled(args.stage)),
+            "incomplete_contract")
+    require(not args.counterexample or filled(args.counterexample), "invalid_counterexample")
+    require(not (route["high"] or route["external"]) or filled(args.counterexample),
+            "counterexample_required")
+    if args.from_handoff or args.handoff_sha256:
+        require(args.from_handoff and args.handoff_sha256, "handoff_digest_required")
+        incoming = load(args.from_handoff)
+        packet = incoming.get("packet", incoming)
+        require(digest(encoded(packet)) == args.handoff_sha256, "handoff_digest_mismatch")
+        require(packet["version"] == 1 and packet["state"] == "doing" and packet["pending"]
+                and packet["base"] == baseline["head"] and baseline["head"]
+                and not baseline["existing"], "clean_handoff_base_required")
+        require(route["high"] and (not packet["external"] or route["external"]),
+                "handoff_risk_required")
+        plan["predecessor"] = dict(packet=packet, sha256=args.handoff_sha256)
+    return plan
+
+
+def specialist(record):
+    route = record["route"]
+    names = [s for s in route["skills"] if s in routing.SPECIALISTS.values()]
+    if route.get("review_heuristics", {}).get("requirement") == "required":
+        names.append("review-heuristics")
+    return names
+
+
+def item(expected, source, owner, level, example, status="pending", external=False):
+    require(filled(expected, source, owner) and level in LEVELS, "invalid_requirement")
+    return dict(expected=expected, source=source, owner=owner, level=level,
+                counterexample=example, status=status, external=external or level == "remote")
+
+
+def scope(record):
+    plan = record["plan"]
+    require(plan["version"] == 1 and plan["criteria"]
+            and "\n".join(plan["criteria"]) == record["accept"], "original_requirements_changed")
+    require((plan["level"] not in ("index", "commit", "remote") or record["route"]["high"])
+            and (plan["level"] != "remote" or record["route"]["external"]), "incorrect_risk_level")
+    items = {f"R{i}": item(v, plan["source"], record["builder"], plan["level"], plan["counterexample"], external=record["route"]["external"])
+             for i, v in enumerate(plan["criteria"], 1)}
+    parent = plan["predecessor"]
+    if parent:
+        packet = parent["packet"]
+        require(digest(encoded(packet)) == parent["sha256"] and packet["pending"]
+                and record["route"]["high"] and (not packet["external"] or record["route"]["external"])
+                and packet["base"] == record["baseline"]["head"] and not record["baseline"]["existing"],
+                "handoff_binding_mismatch")
+        for key, old in packet["pending"].items():
+            require(re.fullmatch(r"(?:P-)*R[1-9][0-9]*", key), "invalid_inherited_item")
+            items["P-" + key] = item(old["expected"], "接续 " + packet["id"] + " / " + key,
+                                     record["builder"], old["level"], old["counterexample"], external=old["external"])
+    for name in specialist(record):
+        purpose = {"pdi": "核查问题、根因与复验", "llm-artifact-evaluator": "比较样本、依据和反例",
+                   "review-heuristics": "核对用户承诺、反例和对照"}
+        items[name] = item(purpose[name], "技能专项动作", record["builder"], "local",
+                           "只读技能说明不能证明执行")
+    for entry in items.values():
+        if entry["external"]:
+            entry.update(authorization=plan.get("authorization"), target=plan.get("target"))
+    return items
+
+
+def authority(dest, record, items, key):
+    entry = items[key]
+    if filled(entry.get("authorization"), entry.get("target")):
+        return dict(source=entry["authorization"], target=entry["target"])
+    path = safe(dest, "authorization.json")
+    require(path.is_file(), "external_authority_missing: " + key)
+    data = load(path)
+    require(filled(*(data.get(k) for k in ("owner", "action", "target", "scope", "validity", "source"))),
+            "incomplete_authority_reference")
+    return dict(source=digest(path.read_bytes()), target=data["target"])
+
+
+def apply(dest, record, items, event, root=None):
+    kind = event["kind"]
+    require(filled(event["owner"]), "owner_required")
+    if kind == "note":
+        require(filled(event["next"]), "next_required")
+    elif kind == "amend":
+        key = event["replaces"] or event["defer"]
+        require(filled(event["because"], event["source"]) and not
+                (event["replaces"] and event["defer"]), "change_reason_required")
+        if key:
+            require(key in items and key not in specialist(record)
+                    and items[key]["status"] not in ("replaced", "deferred"),
+                    "invalid_scope_change")
+            require(event["decision"] and evidence(dest, event["decision"]) == event["sha256"],
+                    "scope_decision_required")
+            items[key].update(status="deferred" if event["defer"] else "replaced", owner=event["owner"])
+        if not event["defer"]:
+            require(filled(event["counterexample"]), "counterexample_required")
+            number = 1 + sum(k.startswith("R") for k in items)
+            items[f"R{number}"] = item(event["accept"], event["source"], event["owner"],
+                                       event["level"], event["counterexample"],
+                                       external=event["external"])
+            if items[f"R{number}"]["external"]:
+                items[f"R{number}"].update(authorization=event["authorization"], target=event["target"])
+    elif kind == "record":
+        key = event["item"]
+        require(key in items and items[key]["status"] not in ("replaced", "deferred"),
+                "inactive_requirement: " + key)
+        target = items[key]
+        require(event["outcome"] in ("passed", "failed", "blocked")
+                and filled(event["entry"], event["input"], event["observed"],
+                           target["counterexample"] or event["counterexample"]),
+                "execution_facts_or_counterexample_required: " + key)
+        name = event["evidence"]
+        require(evidence(dest, name) == event["sha256"], "evidence_drift: " + name)
+        if event["outcome"] == "passed":
+            if key not in specialist(record) and set(record["route"]["work"]) & {"repair", "experiment"}:
+                require(filled(event["before"]), "reproduction_or_control_required: " + key)
+            level = target["level"]
+            if target["external"]:
+                require(event.get("authority") == authority(dest, record, items, key),
+                        "authority_reference_changed")
+            if level in ("index", "commit"):
+                inventory.verify(root, safe(dest, name), level, record["baseline"]["head"])
+            if level == "remote":
+                inventory.remote(root, event["authority"]["target"], safe(dest, name))
+        target.update(status=event["outcome"], evidence=name, owner=event["owner"],
+                      counterexample=target["counterexample"] or event["counterexample"],
+                      observed=event["observed"])
+    else:
+        raise ValueError("unknown_event")
+
+
+def read(dest, record, *, final=False):
+    items = scope(record)
+    events = []
+    previous = digest(encoded(record))
+    folder = safe(dest, "events")
+    if folder.exists():
+        for n, path in enumerate(sorted(folder.iterdir()), 1):
+            require(path.name == f"{n:06d}.json", "event_sequence_changed")
+            event = load(path)
+            require(event["previous"] == previous and path.read_bytes() == encoded(event),
+                    "event_chain_changed")
+            apply(dest, record, items, event)
+            previous = digest(encoded(event))
+            events.append(event)
+    pending = {k: v for k, v in items.items() if v["status"] not in ("passed", "deferred", "replaced")}
+    if final:
+        require(not pending, "unresolved_requirements: " + ", ".join(pending))
+        require(any(v["status"] == "passed" for k, v in items.items() if k not in specialist(record)),
+                "no_verified_requirement")
+    return dict(pending=pending, items=items, events=events, head=previous)
+
+
+def append(root, dest, record, args, state):
+    fields = dict(note="next", amend="source because replaces defer decision accept counterexample level high external authorization target",
+                  record="item entry input observed outcome evidence before counterexample")
+    event = {k: getattr(args, k) for k in fields[args.command].split()}
+    event.update(kind=args.command, owner=args.owner or record["builder"], previous=state["head"])
+    if args.command == "record":
+        event["sha256"] = evidence(dest, args.evidence)
+        event["candidate"] = digest(encoded(changes.task_delta(root, record)))
+        if args.outcome == "passed" and state["items"].get(args.item, {}).get("external"):
+            event["authority"] = authority(dest, record, state["items"], args.item)
+    if args.command == "amend":
+        if args.replaces or args.defer:
+            require(args.decision, "scope_decision_required")
+            event["sha256"] = evidence(dest, args.decision)
+        if args.level == "remote":
+            event["external"] = True
+        if args.accept and routing.high_risk(args.accept):
+            event["high"] = True
+        if args.accept and re.search(r"推送|对外发布|线上发布|\bgit push\b", args.accept, re.I):
+            event["external"] = True
+    apply(dest, record, state["items"], event, root)
+    folder = safe(dest, "events")
+    folder.mkdir(exist_ok=True)
+    with (folder / f"{len(state['events']) + 1:06d}.json").open("xb") as out:
+        out.write(encoded(event))
+    return read(dest, record)
+
+
+def validate_targets(root, dest, record, state, historical=False):
+    # 历史只核收尾时所指提交，允许随后另有合规提交。验收前仍需匹配现场。
+    for key, target in state["items"].items():
+        level = target["level"]
+        if target["status"] != "passed" or level not in ("index", "commit", "remote"):
+            continue
+        path = safe(dest, target["evidence"])
+        baseline = record["baseline"]["head"]
+        if level == "remote":
+            inventory.remote(None if historical else root, authority(dest, record, state["items"], key)["target"], path)
+            if historical:
+                changes.git(root, "merge-base", "--is-ancestor", load(path)["commit"], "HEAD")
+        else:
+            inventory.verify(root, path, level, baseline, historical=historical)
+
+
+def packet(record, state):
+    pending = {k: v for k, v in state["pending"].items() if k not in specialist(record)}
+    require(pending, "no_pending_requirements")
+    return dict(version=1, id=record["id"], base=record["baseline"]["head"], state="doing",
+                goal=record["goal"], original=digest(encoded(record)), head=state["head"],
+                pending=pending, external=record["route"]["external"] or any(
+                    e.get("external") for e in state["events"]),
+                prior_evidence={e["evidence"]: e["sha256"] for e in state["events"] if "evidence" in e})
+
+
+def pointer(record, state, done):
+    stage = record["plan"]["stage"]
+    edits = sum(e["kind"] == "amend" for e in state["events"])
+    status = "已按证据收尾" if done else "进行中"
+    if stage:
+        status += " · " + board.cell(stage)
+    if edits:
+        status += f" · 范围变更 {edits} 次，详见记录"
+    if state["pending"]:
+        status += " · 待办 " + "、".join(state["pending"])
+    return status + " <!-- " + state["head"] + " -->"
+
+
+def handover(record, state):
+    prefix = ("对外动作先核对授权。" if any(v["external"] for v in state["pending"].values()) else "")
+    if state["events"] and state["events"][-1]["kind"] == "note":
+        last = state["events"][-1]
+        return prefix + last["owner"] + " · " + last["next"]
+    if state["pending"]:
+        return prefix + "核对 " + "、".join(state["pending"])
+    return "核对证据后执行 finish"
+
+
+def link(name):
+    return f"[{board.cell(name)}]({quote(name, safe='/')})"
+
+
+def actions(record, state, final=None):
+    # 只陈述真正执行过的检查。声明了严格合同才有合同包检查。
+    route = record["route"]
+    facts = {
+        routing.CORE: ("scripts/task_classifier.py", "分类为 " + route["classification"]),
+        routing.BOARD: ("scripts/validate_dashboard.py", "已核对登记表，任务 " + record["id"]),
+        routing.CONTRACT: ("scripts/validate_contract_package.py" if record["contract"] else "轻量约定",
+                           ("已核合同包 " + record["contract"]) if record["contract"] else
+                           ("逐项证据已核对" if final else "验收条件见目标，收尾待核")),
+        routing.KB: ("render --check", ("阅读页已核，知识源 " + final["kb"]) if final else "收尾待核"),
+    }
+    if "review-heuristics" in route["skills"] and "review-heuristics" not in specialist(record):
+        facts["review-heuristics"] = ("SKILL.md", "可选参考，选择不代表执行")
+    for name in specialist(record):
+        entry = state["items"][name]
+        facts[name] = (entry.get("evidence", "已选，待记录"), OUTCOME[entry["status"]])
+    return {key: dict(entry=value[0], result=value[1], source=route["skill_sources"][key]["source"])
+            for key, value in facts.items()}
+
+
+def pages(record, state, final=None):
+    clean = board.cell
+    plan = record["plan"]
+    events, items = state["events"], state["items"]
+    expanded = (record["route"]["high"] or record["route"]["external"] or plan["stage"] or "legacy_start" in record or len(items) > 1 or plan["predecessor"]
+                or any(e["kind"] != "record" or e["outcome"] != "passed" for e in events))
+    intro = [f"# {record['id']} · {clean(record['goal'])}", "",
+             f"主线 {clean(record['track'])} · 阶段 {clean(plan['stage'] or '单项任务')} · "
+             f"实施 {clean(record['builder'])} · [登记](../../Sessions.md) · [跨任务决定](../../Decisions.md)"]
+    if "legacy_start" in record:
+        intro[-1] = intro[-1].replace("../../", "../../../")
+    goal = ["## 目标和验收条件", "", "[开工原件](start.json) · " + clean(record["accept"])]
+    if "legacy_start" in record:
+        goal += ["", "沿用[旧登记](../start.json)与[旧记录](../README.md)，原签署不覆盖本次接续。"]
+    if record.get("upgrade_head"):
+        goal += ["", "工具迁移已另行提交，边界为 `" + record["upgrade_head"] + "`。产品差异仍按原起点核对。"]
+    if plan["predecessor"]:
+        old = plan["predecessor"]["packet"]
+        goal += ["", f"接续 {clean(old['id'])}，原任务仍待处理。交接摘要 `{plan['predecessor']['sha256']}`。"]
+    for key, v in items.items():
+        goal += ["", f"**{key}** · {OUTCOME[v['status']]} · {LABEL[v['level']]} · {clean(v['owner'])} · {clean(v['source'])}",
+                 "", clean(v["expected"]), "", "反例或限制为 " + clean(v["counterexample"] or "待补")]
+    execution = ["## 实际执行、失败与复验", "",
+                 "开工基线 `" + (record["baseline"]["head"] or "未建立") + "`。下列动作来自任务规则。"]
+    for key, action in sorted(record["route"]["actions"].items()):
+        execution += ["", f"- `{key}` {clean(action)}"]
+    execution += ["", "### 技能和已核对的动作", ""]
+    for name, row in actions(record, state, final).items():
+        execution += [f"- `{name}` · {clean(row['source'])} · {clean(row['entry'])} · {clean(row['result'])}"]
+    execution += ["", "### 逐次记录"]
+    for n, e in enumerate(events, 1):
+        title = f"[第 {n} 条](events/{n:06d}.json) · {clean(e['owner'])} · "
+        if e["kind"] == "note":
+            text = "交接 " + clean(e["next"])
+        elif e["kind"] == "amend":
+            text = ("变更 " + clean(e["source"]) + " · " + clean(e["because"]) + " · "
+                    + clean(e["accept"] or ("延期 " + e["defer"])))
+            if e["replaces"] or e["defer"]:
+                text += " · 涉及 " + (e["replaces"] or e["defer"]) + " · 决定 " + link(e["decision"])
+        else:
+            text = (e["item"] + " · " + OUTCOME[e["outcome"]] + " · " + clean(e["entry"])
+                    + " · 输入 " + clean(e["input"])
+                    + ((" · 原现象或对照 " + clean(e["before"])) if e["before"] else "")
+                    + " · 观察 " + clean(e["observed"]) + " · " + link(e["evidence"]))
+        execution += ["", "- " + title + text]
+    if not events:
+        execution += ["", "尚无执行证据。"]
+    end = ["## 收尾与结论边界" if final else "## 阶段小结 · 尚未关单", ""]
+    for key, v in items.items():
+        end += [f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])}"
+                + (" · " + link(v["evidence"]) if "evidence" in v else "")]
+    if final:
+        end += ["", f"按证据收尾 · [收尾原件](completion.json) · 知识源 `{final['kb']}`。",
+                "", "仅覆盖列出的结果。此处不声明独立验收或业务批准。"]
+        if any(v["status"] == "deferred" for v in items.values()):
+            end += ["", "延期内容仍未实现，详见执行页的决定。"]
+    else:
+        end += ["", "当前仍在进行中。下一步 " + clean(handover(record, state)).rstrip("。") + "。"]
+    end += ["", "本页不授予对外操作权限。临时索引、本地提交、远端回读分别核对。"]
+    if expanded:
+        intro += ["", "## 当前要求", ""]
+        for key, v in items.items():
+            if v["status"] != "replaced":
+                intro.append(f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])} · {clean(v['expected'])}")
+        if any(v["status"] == "replaced" for v in items.values()):
+            intro += ["", "已替换的原要求见目标页，变更理由及决定见执行页。"]
+        intro += ["", "[目标和要求](Goal.md) · [实际执行和证据](Execution.md) · [阶段小结与收尾](Closeout.md)",
+                  "", "已按证据收尾。" if final else "进行中。下一步 " + clean(handover(record, state))]
+        files = {name: ["[返回任务首页](README.md)", ""] + body for name, body in
+                 (("Goal.md", goal), ("Execution.md", execution), ("Closeout.md", end))}
+    else:
+        intro += [""] + goal + [""] + execution + [""] + end
+        files = {}
+    files["README.md"] = intro
+    return {name: ("\n".join(lines) + "\n").encode() for name, lines in files.items()}
+
+
+def render(dest, record, state, final=None, *, check=False):
+    result = pages(record, state, final)
+    for name in PAGES:
+        path = safe(dest, name)
+        if name not in result:
+            require(not path.exists(), "unexpected_projection: " + name)
+        elif check:
+            require(path.is_file() and path.read_bytes() == result[name], "task_page_drift: " + name)
+        else:
+            write(path, result[name])

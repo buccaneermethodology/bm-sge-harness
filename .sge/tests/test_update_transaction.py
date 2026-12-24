@@ -127,7 +127,7 @@ class UpdateTransaction(unittest.TestCase):
         self.conflict(tx.CONFIG)
 
     def test_review_mode_survives_app_update_and_rollback(self):
-        for mode in ("service", "manual"):
+        for mode in ("service", "manual", "evidence"):
             with self.subTest(mode=mode):
                 write(self.app, tx.CONFIG, json.dumps(dict(CONFIG, review_mode=mode)).encode())
                 write(self.app, ".agents/skills/local-acceptance/SKILL.md", b"local review")

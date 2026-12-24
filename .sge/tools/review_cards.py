@@ -1,13 +1,12 @@
-"""Harness 按受信项目锁签发审查任务卡。只复用 SGE 的包校验，不使用独立选包入口。"""
+"""按项目锁选用本地审查方法。只复用 SGE 的包校验，不使用独立选包入口。"""
 
 import json
 import re
 import runpy
 from . import skills
-from .common import digest, encoded, require, safe, unique, write
+from .common import require, safe, unique
 
 NAME = "review-heuristics"
-ROLES = ("semantic", "design", "validation")
 TARGETS = {
     "behavior": r"用户行为|用户操作|交互|点击|双击|粘贴|撤销|重做|user (?:action|behavior)|interaction",
     "state": r"状态(?:变更|变化|转换|迁移)|持久化|保存后|state (?:change|transition)|persistence",
@@ -16,7 +15,7 @@ TARGETS = {
 
 
 def verify_package(source, folder, pin):
-    # 根目录完全由宿主决定。绝对路径仅传入官方校验器，不写入可迁移的卡片。
+    # 根目录完全由宿主决定。绝对路径仅传入官方校验器，不写入可迁移的任务。
     require(folder == safe(source, ".sge/skills/" + NAME), "review_source_conflict")
     helper = safe(source, ".sge/skills/sge-governed-checkpoints/scripts/review_heuristics.py")
     selection = dict(source="local_candidate", root=str(folder), version=pin["tag"].removeprefix("v"),
@@ -63,50 +62,12 @@ def choose(project, source, resolved, route, args):
     route["review_heuristics"] = binding
 
 
-def _cards(record):
-    binding = record["route"].get("review_heuristics")
-    if not binding:
-        return {}
-    return {
-        role: encoded(dict(schema_version="harness_review_card_v1", session_id=record["id"],
-                           task_id=record["id"] + "-" + role, role=role, goal=record["goal"],
-                           accept=record["accept"], scope=record["scope"], rules=record["rules"],
-                           review_heuristics=binding))
-        for role in ROLES
-    }
-
-
-def prepare(record):
-    cards = _cards(record)
-    if cards:
-        record["review_cards"] = {role: digest(raw) for role, raw in cards.items()}
-    return cards
-
-
-def save(dest, cards):
-    if cards:
-        folder = dest / "review-cards"
-        folder.mkdir()
-        for role, raw in cards.items():
-            write(folder / (role + ".json"), raw)
-
-
 def verify(project, source, dest, record, resolved, identities):
-    cards = _cards(record)
-    directory = safe(dest, "review-cards")
-    if not cards:
-        require(not directory.exists() and "review_cards" not in record
-                and NAME not in record["route"]["skills"], "review_cards_detached")
+    route = record["route"]
+    binding = route.get("review_heuristics")
+    if not binding:
+        require(NAME not in route["skills"], "review_selection_missing")
         return
-    require(directory.is_dir() and {p.name for p in directory.iterdir()} ==
-            {role + ".json" for role in ROLES}, "review_card_set_changed")
-    require(record.get("review_cards") == {role: digest(raw) for role, raw in cards.items()},
-            "review_digest_changed")
-    for role, raw in cards.items():
-        path = safe(directory, role + ".json")
-        require(path.is_file() and path.stat().st_nlink == 1 and path.read_bytes() == raw,
-                "review_card_changed: " + role)
-    binding = record["route"]["review_heuristics"]
     require(binding["requirement"] in ("required", "optional") and binding["targets"]
             and set(binding["targets"]) <= TARGETS.keys(), "invalid_review_policy")
     if binding["selection"] is None:
@@ -119,9 +80,3 @@ def verify(project, source, dest, record, resolved, identities):
     require(record["route"]["skill_sources"][NAME] == identities[NAME], "review_source_changed")
     require(binding["selection"] == verify_package(
         source, resolved[NAME], skills._read_lock(source)[NAME]), "review_package_changed")
-
-
-def receive(record, args):
-    require(record.get("review_cards", {}).get(args.role) == args.expected_sha256,
-            "review_expected_digest_mismatch")
-    return json.loads(_cards(record)[args.role])

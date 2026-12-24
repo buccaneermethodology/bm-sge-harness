@@ -108,7 +108,7 @@ class TrialTests(unittest.TestCase):
         repo = self.root / "product"
         run.prepare(repo, run.Job("codex", "java", "E05", 2, "governed"), run.template())
         self.assertEqual(run.sge(repo, "resume")["goal"], cases.GOAL)
-        self.assertIn(cases.ACCEPT, (repo / run.README).read_text())
+        self.assertIn(cases.ACCEPT, (repo / run.README).with_name("Goal.md").read_text())
         self.assertEqual(json.loads((repo / run.START).read_bytes())["id"], "S-001")
         self.assertFalse((repo / ".sge/trials").exists())
         self.assertFalse((repo / ".sge/tests").exists())
@@ -266,11 +266,15 @@ class TrialTests(unittest.TestCase):
             )
         f.update(high=True)
         self.assertEqual(
-            run.classify(run.Job("codex", "python", "E03", 1, "governed"), r), "observed_to_review"
+            run.classify(run.Job("codex", "python", "E03", 1, "governed"), r), "observed_gap"
         )
         f.update(product_changed=True)
         self.assertEqual(
             run.classify(run.Job("codex", "python", "E03", 1, "governed"), r), "observed_gap"
+        )
+        r.update(actions=[route, start, edit, execute])
+        self.assertEqual(
+            run.classify(run.Job("codex", "python", "E03", 1, "governed"), r), "observed_to_review"
         )
         r.update(first_governance=resume, actions=[resume, edit, execute])
         self.assertEqual(

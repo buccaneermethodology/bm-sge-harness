@@ -1,12 +1,14 @@
-# BM-SGE-Harness · v0.4.0 稳定版
+# BM-SGE-Harness · v0.5.0 稳定版
 
 把开发约定、任务记录和七项技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
 
 [English](README.md) · [协作分工](kb/docs/strategy/Strategy_Human_AI_Development.md) · [如何验收](kb/docs/strategy/Strategy_Capability_Delivery.md) · [任务登记](Dashboard/Sessions.md)
 
-[下载 v0.4.0 完整 ZIP，默认七项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.4.0/bm-sge-harness-v0.4.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[下载 v0.5.0 完整 ZIP，默认七项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.5.0/bm-sge-harness-v0.5.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
-**独立复核可以免手工签名。** 在[服务模式](.sge/REVIEW.md#服务模式)下，独立 Agent 核对改动和证据，给出同意、要求修改或证据不足的意见。主 Agent 处理意见，按任务条件判断能否关闭。两边的后台服务分别完成签署，日常发起任务无需操作密钥。管理员需先接通两路独立服务。只升级不会自动开通，旧项目可继续原流程。
+**接手时先看还有什么没做。** 从[看板](Dashboard/README.md)进入任务。普通任务一页读完，多轮或高风险任务自动分成目标、执行和收尾三页。新增条件与旧证据分开保留。源码导入可以预检遗漏，正式暂存、提交和远端分别核对。新任务在收尾前需逐项 `record`，详见[日常用法](.sge/JOURNAL.md)。升级旧项目如需同步未修改的策略，请先读[升级选项](.sge/UPDATE.md)。
+
+**新项目和升级项目都无需签名。** 用 `start` 登记，`record` 留证，`finish` 收尾。高风险工作先明确反例，对外动作仍要核实授权。旧任务用 `continue` 接续，[历史签名](.sge/REVIEW.md)按需查验。
 
 ## 产品源码放在哪里？
 
@@ -86,7 +88,7 @@ flowchart TD
 - 已配置可信 SSH 时，可用 `python3 create.py my-app --private --ssh`（公开用 `--public`）。必须核实 SSH 登录的是同一账号，仍需上述建仓 API 权限。
 - **交互预检失败**时，按 `1` 只建本地，按 `2` 改用 SSH 重新检查，直接回车退出。非交互命令预检失败以非零状态退出，项目尚未创建。预检通过也可能被 GitHub 拒绝。
 
-**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。v0.4.0 ZIP 默认包含七项技能。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
+**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。v0.5.0 ZIP 默认包含七项技能。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
 
 ## 创建或上传中断怎么办？
 
@@ -123,7 +125,7 @@ python3 .sge/sge.py route --work repair
 
 - **项目各自管理技能。** 默认从 `.sge/skills/<name>/` 读取。全局安装更新不会改变项目。仅当你明确说“这次用全局的 dashboard-governance”时，Agent 才应为该任务指定它。接手时 Agent 按已确认的指示重复传参，你无需重述。记录只供核验。缺失、损坏或来源变化会阻断，不能自动换源。详见[补缺、旧参数和指定全局技能](.sge/INSTALL.md)。
 - **已有项目或需要升级。** 从独立、干净的新模板运行 `python3 .sge/sge.py adopt --target ../product --dry-run` 预览接入。已有接入基线时用 `upgrade`。按[接入与回滚](.sge/ADOPTION.md)审阅差异和冲突，再决定是否应用。
-- **复核与发布。** 项目通过 `.sge/project.json` 的 `review_mode` 选择 `service` 或 `manual`，省略时保留手工方式。复核人和业务条件由项目安排。[接入及升级](.sge/REVIEW.md)无需改动 Harness 核心。缺独立意见或验签失败就保持待验收。发布、生产写入和外发数据另查授权。
+- **完成和发布分别判断。** 项目工具核对要求、差异和证据。发布、生产写入和外发数据另查授权。
 
 ## 检查范围与限制
 
@@ -133,7 +135,7 @@ python3 .sge/sge.py route --work repair
 
 ## 维护者如何检查和同步技能
 
-当前源码随附七项技能，其中审查启发式按[审查对象和任务卡](.sge/REFERENCE.md#审查任务卡)选用。旧版 v0.2.1 ZIP 默认四项，GitHub 模板以远端实际提交为准。问题改进任务用 `--work pdi`，产物评估用 `--work evaluation`，无专项审查对象的普通修复仍选用四项治理技能。见[原选装项目迁移办法](.sge/ADOPTION.md#从四项默认技能迁移到七项)。
+当前源码随附七项技能，其中审查启发式按[审查启发式](.sge/REFERENCE.md#审查启发式)选用。旧版 v0.2.1 ZIP 默认四项，GitHub 模板以远端实际提交为准。问题改进任务用 `--work pdi`，产物评估用 `--work evaluation`，无专项审查对象的普通修复仍选用四项治理技能。见[原选装项目迁移办法](.sge/ADOPTION.md#从四项默认技能迁移到七项)。
 
 在独立的 Harness 模板仓库根目录运行 [sync_skills.py](sync_skills.py)。需要 Python 3.10 以上、Git 和访问 GitHub 公共接口的网络。默认不使用账号或令牌。
 
@@ -150,9 +152,9 @@ python3 -I -B sync_skills.py --skill pdi --skill llm-artifact-evaluator --apply
 
 - 查版只请求版本和提交，不下载技能。某项失败时仍报告其他项。返回码 0 表示操作成功，发现新版也可成功。查询或校验失败返回非零。
 - 预览和应用需要干净的模板 Git 仓库、空任务表和完整的模板清单。只处理选中且有新版的技能。预览在临时副本验证归档、名称、许可和目录摘要，列出变更文件，不运行下载的脚本。新标签必须高于锁定版本，同标签更换提交会被拒绝。
-- 应用会在临时副本运行候选技能的离线自检和四种任务分类。临时目录不提供操作系统隔离，请只在可信环境中执行。知识检查器及配套四份合同的内容变化会阻断刷新，须先按[独立审核要求](.sge/KNOWLEDGE.md)核准适配。许可变化也需单独审查。
+- 应用会在临时副本运行候选技能的离线自检和四种任务分类。临时目录不提供操作系统隔离，请只在可信环境中执行。知识检查器及配套四份合同的内容变化会阻断刷新，须先按[知识检查器合同](.sge/KNOWLEDGE.md)核对适配情况。许可变化也需单独审查。
 - 通过后整批替换所选完整目录，更新锁、来源声明、受信锁摘要和模板的两份清单。写入前复查本地状态。可捕获的写入失败会尝试恢复旧内容。中断或恢复失败时若留有 `.git/bm-sge-sync`，请保全其中的原件与当前改动，逐项对照 Git 基线恢复，确认无误后移走备份。不要并发编辑或再次同步。
-- 用 `git status --short` 和 `git diff` 复核改动及新增文件。运行下方回归，独立复核并提交模板变更后再用 `create.py`。工具不提交、不发布、不改全局安装或既有项目。已有项目单独从干净模板预览 `upgrade`。
+- 用 `git status --short` 和 `git diff` 复核改动及新增文件。运行下方回归，测试并提交模板变更后再用 `create.py`。工具不提交、不发布、不改全局安装或既有项目。已有项目单独从干净模板预览 `upgrade`。
 
 ```sh
 python3 -I -B .sge/sge.py doctor --offline

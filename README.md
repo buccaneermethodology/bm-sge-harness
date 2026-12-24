@@ -1,12 +1,14 @@
-# BM-SGE-Harness · v0.4.0 stable
+# BM-SGE-Harness · v0.5.0 stable
 
-A project template for people working with coding agents. Ask for a fix in plain language. The agent should select the relevant skills, reproduce the problem and leave evidence for an independent reviewer and the next contributor.
+A project template for people working with coding agents. Ask for a fix in plain language. The agent should select the relevant skills, reproduce the problem and leave evidence for the next contributor.
 
 [中文快速入门](README.zh-CN.md) · [Team roles](kb/docs/strategy/Strategy_Human_AI_Development.md) · [Delivery policy](kb/docs/strategy/Strategy_Capability_Delivery.md) · [Task history](Dashboard/Sessions.md)
 
-[Download v0.4.0 ZIP (seven bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.4.0/bm-sge-harness-v0.4.0.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[Download v0.5.0 ZIP (seven bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.5.0/bm-sge-harness-v0.5.0.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
-**Independent review without per-task signing commands.** In [service mode](.sge/REVIEW.md#服务模式), an independent agent reviews the changes and evidence, then accepts, requests changes or reports insufficient evidence. The primary agent addresses feedback and decides when to close an eligible task. An administrator connects two separately controlled OpenSSH agents once. Upgrading alone keeps the existing workflow.
+**Follow a task across sessions.** Each acceptance item links to its source, owner and evidence. A short task fits on one page. Multi-round work links goals, execution history and closeout. `resume` lists open items first. Use [the command guide](.sge/JOURNAL.md) for scope changes, import checks and risk changes. New tasks require an explicit `record` before completion. See [upgrade options](.sge/UPDATE.md) to include unmodified strategy templates.
+
+**No signing setup.** New and upgraded projects use `start`, `record` and `finish`. Run `continue` for open legacy tasks. [Historical signatures](.sge/REVIEW.md) can be checked separately.
 
 ## Where should the product source live?
 
@@ -86,7 +88,7 @@ flowchart TD
 - Already use trusted SSH? Try `python3 create.py my-app --private --ssh` (or replace `--private` with `--public`). SSH must authenticate as the same account. The repository creation API still needs the scopes above.
 - **If interactive preflight fails**, choose `1` for local only, `2` to check again over SSH, or Return to exit. Non-interactive commands exit with a nonzero status and no project created. GitHub can still reject a request after preflight.
 
-**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. The v0.4.0 ZIP includes all seven skills. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
+**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. The v0.5.0 ZIP includes all seven skills. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
 
 ## If creation or upload stops
 
@@ -123,7 +125,7 @@ Look for `ready: true` and `git_root: true`. Review the files, licenses and proj
 
 - **Skills stay with the project.** The CLI uses `.sge/skills/<name>/` by default. A global update cannot silently switch projects. Only on explicit user request, add a repeatable `--global-skill NAME` to `route` or `start` for that task. The agent repeats the authorized flags on follow-up commands. A task record alone cannot authorize local code. Missing or changed sources block use. See [skill selection and recovery](.sge/INSTALL.md).
 - **Existing project?** From a separate clean template, preview `python3 .sge/sge.py adopt --target ../product --dry-run`. Use `upgrade` from a clean newer template for a managed project. Review [conflicts and rollback](.sge/ADOPTION.md) before applying changes.
-- **Independent review matters.** Set `review_mode` in `.sge/project.json` to `service` or `manual` (the default). Both require [trusted signers](.sge/REVIEW.md) and verified evidence. Keep project-specific reviewer assignments outside managed files. Deployment, publishing and sharing data each require appropriate permission.
+- **Publication requires permission.** A completed task only reflects the recorded scope and evidence. Check authorization before external actions.
 
 ## What verification covers
 
@@ -135,7 +137,7 @@ Detailed guides are in Chinese. Choose your product license separately.
 
 ## Maintaining the seven bundled skills
 
-This source tree includes `pdi`, `llm-artifact-evaluator` and `review-heuristics` by default. Use `--review-target behavior`, `state` or `result` for review cards. Verify the assigned role and the original digest with `review-card` on receipt and before returning findings. See the [handoff guide](.sge/REFERENCE.md#审查任务卡). The earlier v0.2.1 ZIP bundles four. GitHub templates reflect the commit on GitHub. Repairs use the original four governance skills. Work types `pdi` and `evaluation` each select the corresponding specialist. Existing `--extra` arguments and `optional_skills` lists remain compatible. On upgrade, matching former add-ons are retained and missing ones are added. Resolve incomplete or modified copies before applying. See [migration and rollback](.sge/ADOPTION.md).
+This source tree includes `pdi`, `llm-artifact-evaluator` and `review-heuristics` by default. Use `--review-target behavior`, `state` or `result` to select optional counterexample methods. See the [guide](.sge/REFERENCE.md#审查启发式). The earlier v0.2.1 ZIP bundles four. GitHub templates reflect the commit on GitHub. Repairs use the original four governance skills. Work types `pdi` and `evaluation` each select the corresponding specialist. Existing `--extra` arguments and `optional_skills` lists remain compatible. On upgrade, matching former add-ons are retained and missing ones are added. Resolve incomplete or modified copies before applying. See [migration and rollback](.sge/ADOPTION.md).
 
 Run these commands in a clean, independent Harness template checkout.
 

@@ -1,19 +1,19 @@
 """Detached OpenSSH signatures. No project-supplied reviewer keys."""
 
 import re
-import secrets
 
-from . import changes as tree
 from . import signing
 from .signing import verify
-from .common import digest, encoded, require, load, safe, write
+from .common import digest, encoded, require, load, safe
 
 
-def hashes(dest):
+def hashes(dest, *, original=False):
     evidence = {}
     for p in sorted(dest.rglob("*")):
         require(not p.is_symlink(), "unsafe_evidence_link")
         name = p.relative_to(dest).as_posix()
+        if original and name.startswith("continuation/") and (dest / "continuation/start.json").is_file():
+            continue
         if p.is_dir() or name in {"start.json", "final.json", "final.json.sig"}:
             continue
         require(p.is_file(), "unsupported_evidence")
@@ -58,7 +58,7 @@ def proposal(dest, record, phase, reviewer, reason, changes, kb, evidence, execu
         statement["authority_reference"] = digest(grant.read_bytes())
     if phase == "final":
         require(kb in ("updated", "unchanged"), "kb_impact_pending")
-        all_files = hashes(dest)
+        all_files = hashes(dest, original=True)
         if "signing" in record:
             # 自身由 request_sha256 单独绑定，避免文件对自身取摘要。
             all_files.pop("final.request.json", None)
@@ -128,36 +128,6 @@ def draft(root, dest, record, body, token):
     return dict(body, verdict="pending", request_id=token, previous=prior)
 
 
-def request(root, dest, record, args, changes):
-    phase = args.phase
-    managed = "signing" in record
-    out = safe(dest, phase + (".request.json" if managed else ".json"))
-    require(
-        not safe(dest, phase + ".json.sig").exists()
-        and not (managed and safe(dest, phase + ".json").exists()),
-        "signed_record_exists: preserve prior review before re-review",
-    )
-    execution = {k: getattr(args, k) for k in ("entry", "input", "expected", "observed")}
-    reason = args.reason or ("请独立核对原约定、反例和证据" if managed else "")
-    body = proposal(
-        dest, record, phase, args.reviewer, reason, changes, args.kb, args.evidence, execution
-    )
-    verify_start(root, dest, record)
-    if managed:
-        body = draft(root, dest, record, body, secrets.token_hex(16))
-    data = encoded(body)
-    write(out, data)
-    if managed:
-        return dict(statement=str(out.relative_to(root)), status="pending_feedback",
-                    reviewer=args.reviewer, phase=phase, sha256=digest(data),
-                    next="将原件及摘要交给独立复核者。复核后由对方提交 feedback。")
-    return {
-        "statement": str(out.relative_to(root)),
-        "status": "pending_signature",
-        "next": "Independent reviewer must inspect scope and evidence. Sign only on acceptance.",
-    }
-
-
 def reviewed_request(root, dest, record, phase, changes, expected_sha256):
     path = safe(dest, phase + ".request.json")
     raw = load(path)
@@ -176,41 +146,6 @@ def reviewed_request(root, dest, record, phase, changes, expected_sha256):
 def acceptance(request, reason):
     require(reason.strip(), "review_reason_required")
     return dict(request, verdict="accepted", reason=reason, request_sha256=digest(encoded(request)))
-
-
-def feedback(root, source, dest, record, args, changes, validate):
-    require(record.get("signing") == signing.MODE, "service_task_required")
-    require(args.reason.strip(), "review_reason_required")
-    phase = args.phase
-    path = safe(dest, phase + ".json")
-    require(not path.exists() and not safe(dest, phase + ".json.sig").exists(),
-            "signed_record_exists")
-
-    def inspect(actual):
-        builder = verify_start(root, dest, record)
-        request = reviewed_request(root, dest, record, phase, actual, args.expected_sha256)
-        validate(request, actual)
-        return builder, request
-
-    builder, request = inspect(changes)
-    if args.decision == "accept":
-        body = acceptance(request, args.reason)
-    else:
-        body = dict(request=request, decision=args.decision, reason=args.reason)
-        path = safe(dest, f"feedback/{phase}-{args.expected_sha256}.json")
-    data = encoded(body)
-    signature = signing.sign(root, source, "reviewer", request["reviewer"], data, builder)
-    # 等待服务期间仍可能发生变动。只发布刚才审阅且仍然有效的结果。
-    tree.check_index(root)
-    require(inspect(tree.delta(root, record["baseline"])) == (builder, request),
-            "review_request_changed")
-    path.parent.mkdir(exist_ok=True)
-    signing.publish(path, data)
-    signing.publish(path.with_suffix(".json.sig"), signature)
-    return dict(status="feedback_recorded", decision=args.decision, phase=phase,
-                statement=str(path.relative_to(root)), may_publish=False,
-                next=("交回主 Agent 判断是否准入或关单" if args.decision == "accept"
-                      else "保留本次反馈，处理后重新 prepare"))
 
 
 def signed(root, dest, record, phase, changes=None):
@@ -234,3 +169,22 @@ def signed(root, dest, record, phase, changes=None):
     require(raw == expected, "review_binding_mismatch")
     independent(root, dest, record, raw["reviewer"], path)
     return raw
+
+
+def verify_history(project, dest, sid, phase):
+    record = load(safe(dest, "start.json"))
+    require("plan" not in record and record["id"] == sid, "historical_task_required")
+    verify_start(project, dest, record)
+    if phase == "feedback":
+        results = {k: history(project, dest, record, k) for k in ("pre", "final")}
+        require(any(results.values()), "missing_historical_feedback")
+        return dict(id=sid, phase=phase, status="historical_feedback_verified",
+                    feedback=results, may_publish=False)
+    if phase != "start":
+        if phase == "final" and record.get("pre"):
+            signed(project, dest, record, "pre")
+            require(load(safe(dest, "admitted.json")) ==
+                    {"pre": digest(safe(dest, "pre.json").read_bytes())}, "pre_not_admitted")
+        signed(project, dest, record, phase)
+    return dict(id=sid, phase=phase, status="historical_signature_verified",
+                scope="仅对应历史原件，不证明当前任务完成或发布授权", may_publish=False)
