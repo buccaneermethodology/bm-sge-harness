@@ -14,7 +14,11 @@ A project template for people working with coding agents. Ask for a fix in plain
 
 ## If macOS blocks the downloaded launcher
 
-If Apple cannot verify `Create.command`, confirm the ZIP came from the official release above, compare its SHA-256 checksum and inspect the scripts. Stop if the source is unknown, the file is damaged or macOS reports malware. Once you trust the files, choose one option.
+If Apple cannot verify `Create.command` or `Update.command`, confirm the ZIP came from the official release above, compare its SHA-256 checksum and inspect the scripts. Stop if the source is unknown, the file is damaged or macOS reports malware. Once you trust the files, choose the matching task below.
+
+**To update an existing app**, run `python3 -I -B .sge/update.py` in its root directory. For preview versions, follow the [first migration steps](.sge/UPDATE.md).
+
+**To create a project**, use either option below to start `Create.command`.
 
 - **Open in Finder.** Dismiss the alert. In System Settings → Privacy & Security, find the blocked `Create.command` under Security. Click **Open Anyway** and confirm. If the button is missing, try opening the file again and check immediately. [Apple instructions](https://support.apple.com/guide/mac-help/mh40616/mac)
 - **Open in Terminal.** For the release ZIP extracted in Downloads, paste this line and press Return. Enter a project name and choose visibility. The default is local only.
