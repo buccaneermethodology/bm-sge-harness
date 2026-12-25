@@ -145,13 +145,15 @@ def _preview(report):
     print(f"计划变更 {len(report['changes'])} 个文件，保留 {len(report['preserved'])} 项。")
     for name in report["changes"]:
         print("  ", name)
+    for warning in report.get("warnings", []):
+        print("  提示", warning)
     for name, reason in report["reasons"].items():
         print("  冲突", name, reason)
     if not report["conflicts"]:
         print("差异检查通过。", flush=True)
 
 
-def run(target, *, apply=True, with_strategies=False):
+def run(target, *, apply=True, with_strategies=False, doc_limit=adoption.ownership.LIMIT):
     target = adoption._root(target)
     require(target == SOURCE or not (target.is_relative_to(SOURCE) or SOURCE.is_relative_to(target)),
             "首次迁移请使用与 APP 分开的官方包")
@@ -160,7 +162,9 @@ def run(target, *, apply=True, with_strategies=False):
                 "正在写入或有中断记录，请先核对 .sge-adoption/lock 和备份")
 
     check_idle()
+    adoption.ownership.repository(target, [CONFIG, adoption.LOCK, ".sge/tools/skills.py"])
     config = safe(target, CONFIG)
+    require(config.is_file(), "缺少 Harness 版本基线，请从独立可信模板预览 adopt，不会自动接管")
     before = load(config)
     current = before["version"]
     here = version(current)
@@ -170,6 +174,21 @@ def run(target, *, apply=True, with_strategies=False):
     check_idle()
     require(load(config) == before, "检查期间项目配置有变化，请重新运行")
     if version(latest) <= here:
+        adoption._check_store(target)
+        head = adoption._read(target, adoption.STORE + "/HEAD")
+        baseline = adoption._history(target, head.data.decode("ascii") if head else "")["base"]
+        warnings, conflicts = [], {}
+        names = set(update_transaction._inventory(SOURCE)) | baseline.keys()
+        if not head and target != SOURCE and load(SOURCE / CONFIG)["version"] == current:
+            baseline = {n: adoption._hash(adoption._split((SOURCE / n).read_bytes())[1])
+                        for n in adoption.DOCS}
+        adoption.boundary(target, names, {}, conflicts, warnings, doc_limit, installed=True,
+                          baseline=baseline)
+        more, _, _ = adoption.customization.preflight(target, {}, conflicts)
+        warnings.extend(more)
+        for message in warnings:
+            print("提示", message)
+        require(not conflicts, "入口冲突，未改动项目。" + str(conflicts))
         print(f"已是最新版本或本地更新（官方稳定版 v{latest}），项目未改动。")
         return
     print(f"发现 v{latest}，正在下载并验证新旧发行包…", flush=True)
@@ -187,7 +206,8 @@ def run(target, *, apply=True, with_strategies=False):
         creator_baseline(old, new, target)
         report = update_transaction.upgrade(
             old, new, target, apply=apply, preview=_preview,
-            check=lambda: _installed(new, target, latest), with_strategies=with_strategies)
+            check=lambda: _installed(new, target, latest), with_strategies=with_strategies,
+            doc_limit=doc_limit)
         require(not report["conflicts"], "已停止，未应用更新。请先保留定制，核对冲突路径与官方旧版。")
         if not apply:
             print("仅预览，项目未改动。")
@@ -202,9 +222,11 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="只检查并预览，不应用")
     parser.add_argument("--with-strategies", action="store_true",
                         help="同步未经本地修改的官方策略 JSON 和对应阅读页")
+    parser.add_argument("--project-doc-max-bytes", type=int, default=adoption.ownership.LIMIT)
     args = parser.parse_args()
     try:
-        run(args.target, apply=not args.dry_run, with_strategies=args.with_strategies)
+        run(args.target, apply=not args.dry_run, with_strategies=args.with_strategies,
+            doc_limit=args.project_doc_max_bytes)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, RuntimeError, tarfile.TarError,
             subprocess.SubprocessError) as exc:
         print(f"升级停止。{exc}", file=sys.stderr)

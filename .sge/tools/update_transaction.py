@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from . import adoption as ad, skills
+from . import adoption as ad, skills, customization
 from .common import require, review_mode, unique
 
 
@@ -99,9 +99,18 @@ def _config(old, current, new):
             require(type(local[key]) is type(before[key]), f"本地配置类型改变 {key}")
             if local[key] == before[key]:
                 continue
+        if key in customization.PATHS and key in after and before.get(key) != after[key]:
+            require(set(before.get(key, [])) <= set(local[key]),
+                    f"本地删除了原有约束 {key}，请保留官方要求并仅追加路径")
+            extra = [v for v in local[key] if v not in before.get(key, [])]
+            merged[key] = list(dict.fromkeys(after[key] + extra))
+            continue
         unchanged = before.get(key) == after.get(key) and (key in before) == (key in after)
         converged = key in after and local[key] == after[key] and type(local[key]) is type(after[key])
-        require(unchanged or converged, f"本地和新版同时改动配置 {key}")
+        require(unchanged or converged, f"本地和新版同时改动配置 {key}，自动覆盖可能改变检查范围。"
+                + (f"旧版 {before.get(key)}，项目 {local[key]}，新版 {after.get(key)}。"
+                   if key == "product_paths" else "")
+                + "请保留当前版本，或经用户决定后备份并将该项对齐旧版或新版，记录理由后重试")
         merged[key] = local[key]
     if merged == after and local == before:
         return new.data
@@ -164,7 +173,8 @@ def _plan(target, prior, incoming, history, reasons):
     return changes, kept, snapshot, base
 
 
-def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_strategies=False):
+def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_strategies=False,
+            doc_limit=ad.ownership.LIMIT):
     old, new, target = map(ad._root, (old, new, target))
     require(type(apply) is bool, "apply 必须为布尔值")
     for a, b in ((old, new), (old, target), (new, target)):
@@ -188,13 +198,18 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
     reasons = {}
     roots = _prior_skills(target, prior, incoming, reasons)
     changes, kept, before, base = _plan(target, prior, incoming, previous, reasons)
-    report = dict(changes=sorted(changes), preserved=kept, conflicts=sorted(reasons),
+    warnings, verify_rules, view = customization.preflight(target, changes, reasons, old)
+    if view:
+        kept.append(customization.FILE)
+    verify_owner = ad.boundary(target, before, changes, reasons, warnings, doc_limit)
+    report = dict(warnings=warnings, effective_rules=view, changes=sorted(changes), preserved=kept, conflicts=sorted(reasons),
                   reasons=reasons, applied=False, backup=None)
     preview(deepcopy(report))
     if not apply or reasons or not changes:
         return report
 
     def validate(expected):
+        verify_rules(False)
         for name, item in expected.items():
             require(_file(target, name) == item, f"更新期间文件变化 {name}")
         for folder in roots:
@@ -202,6 +217,7 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
             require(_tree(target, folder).keys() == names, f"更新期间技能目录变化 {folder}")
 
     def verify(installed):
+        verify_owner(installed)
         if previous["id"]:
             ad._history(target, previous["id"])
         if not installed:
@@ -211,8 +227,11 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
         validate(after)
         require(check() is not False, "离线自检失败")
         validate(after)
+        verify_rules(True)
+        verify_owner(True)
 
     # 直接解压没有历史时也必须以原包为准，才能清理旧版退役技能的空目录。
+    verify_owner(False)
     validate(before)
     previous["base"] = {n: _baseline(n, f) for n, f in prior.items()}
     revision = ad._commit(target, head, previous, base, changes, False, verify=verify)

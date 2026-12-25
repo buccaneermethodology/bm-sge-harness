@@ -23,6 +23,12 @@ CORE = {
 }
 BUNDLED = CORE | {"pdi", "llm-artifact-evaluator", "review-heuristics"}
 REQUIRED = {
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".sge/PROJECT.md",
+    ".sge/project-rules.json",
+    ".sge/tools/customization.py",
+    ".sge/tools/ownership.py",
     "Update.command",
     ".sge/update.py",
     ".sge/tools/releases.py",
@@ -227,6 +233,10 @@ def check_stage(stage):
     names = files(stage)
     verify_hashes(stage, names)
     doctor = _run(stage, ".sge/sge.py", "doctor", "--offline")
+    effective = doctor.get("effective_rules", {})
+    require(effective.get("revision", "missing") is None and effective.get("authority") is False
+            and not effective.get("conflicts") and "authority" in effective.get("guidance", {}),
+            "模板须加载官方规则，且不能携带业务项目差异或授权")
     paths = {s: stage / ".sge/skills" / s for s in BUNDLED}
     require(
         doctor.get("ready") is True

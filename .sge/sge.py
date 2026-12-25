@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
 from tools import board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
-from tools import journal, inventory  # noqa: E402
+from tools import journal, inventory, customization  # noqa: E402
 from tools.common import call, load, safe, require, review_mode, script  # noqa: E402
 
 
@@ -26,6 +26,8 @@ def parser():
         help="inspect another checkout using this trusted toolset",
     )
     cmds = app.add_subparsers(dest="command", required=True)
+    cmds.add_parser("customize", help="从标准输入读取直接用户要求，追加项目差异")
+    cmds.add_parser("rules", help="显示当前规则及来源").add_argument("--work", nargs="+")
     for command in ["setup", "doctor"]:
         p = cmds.add_parser(command)
         p.add_argument("--offline", action="store_true")
@@ -96,6 +98,7 @@ def parser():
         group = p.add_mutually_exclusive_group()
         group.add_argument("--apply", action="store_true")
         group.add_argument("--dry-run", action="store_true")
+        p.add_argument("--project-doc-max-bytes", type=int, default=adoption.ownership.LIMIT)
         p.add_argument("--rollback", action="store_true")
     for command in ["resume", "note", "continue", "finish"]:
         p = cmds.add_parser(command)
@@ -138,6 +141,7 @@ def main(args):
             apply=args.apply,
             upgrade=cmd == "upgrade" and not args.rollback,
             rollback=args.rollback,
+            doc_limit=args.project_doc_max_bytes,
         )
     if cmd == "render":
         return knowledge.render(project, check=args.check)
@@ -153,6 +157,24 @@ def main(args):
         and target["protocol"] == "proportional",
         "strict_protocol_requires_its_own_admission",
     )
+    if cmd == "customize":
+        from tools.common import unique
+        require(project == SOURCE and os.environ.get("CI", "").lower() != "true",
+                "定制只能在受信本地项目内操作")
+        return customization.capture(project, json.load(sys.stdin, object_pairs_hook=unique))
+    view = customization.runtime(SOURCE, project, config, args)
+    config = dict(config, **view["machine"])
+    if cmd == "rules":
+        return view
+    result = dispatch(args, project, config, mode)
+    if cmd in ("route", "start", "resume", "continue", "finish", "record", "amend", "note",
+               "overview", "handoff", "check", "setup", "doctor"):
+        result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
+    return result
+
+
+def dispatch(args, project, config, mode):
+    cmd = args.command
     shared = skills.resolve(
         SOURCE,
         install=cmd == "setup",

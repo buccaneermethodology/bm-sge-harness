@@ -13,6 +13,8 @@ CONTROL = (
     ".github/workflows/",
     "kb/data/strategy/",
     "AGENTS.md",
+    "AGENTS.override.md",
+    "BM-SGE.project.md",
     "CLAUDE.md",
     "Dashboard/dashboard_governance_contract.json",
     "Dashboard/Rules.md",
@@ -119,7 +121,7 @@ def light(path):
 
 
 def protected(path):
-    return path.startswith(CONTROL) or Path(path).name.casefold() in {"agents.md", "claude.md"}
+    return path.startswith(CONTROL) or Path(path).name.casefold() in {"agents.md", "agents.override.md", "claude.md", "bm-sge.project.md"}
 
 
 def check_index(root):

@@ -1,5 +1,7 @@
 # 让开发工具读取项目约定
 
+[项目长期要求、实际生效范围和升级冲突处理](../PROJECT.md) · 每次先运行 `python3 .sge/sge.py rules`。
+
 1. 把仓库根目录的 [AGENTS.md](../../AGENTS.md) 设为项目指令。[CLAUDE.md](../../CLAUDE.md) 已导入它。宿主不支持自动加载时，让启动器显式读取并传入。确认实际加载了哪份文件，避免重复注入。
 2. 提供项目根工作目录、Python 3.10 或更高版本、Git、项目技能的只读访问和任务所需的有限写权限。先运行 `python3 .sge/sge.py doctor --offline`。不要把签名私钥交给实施会话。
 3. 用 `python3 .sge/sge.py route --work repair` 试读一次分类。关注 `register`、`high`、`external`、`skills` 和 `next`。实际登记用 `start`，已有任务用 `resume`。让 Agent 主动读取并执行命中入口 `entries` 中适用的指令。非零退出时报告原因。

@@ -72,6 +72,8 @@ def template():
         "CLAUDE.md",
         ".sge/sge.py",
         ".sge/project.json",
+        ".sge/project-rules.json",
+        ".sge/PROJECT.md",
         ".sge/routing.json",
         ".sge/REVIEW.md",
         ".sge/KNOWLEDGE.md",

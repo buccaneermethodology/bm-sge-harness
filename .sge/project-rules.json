@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "kinds": ["guidance", "high_risk_paths", "knowledge_required_paths"],
+  "guidance": {
+    "delivery.summary": {
+      "value": "交付时说明结果、验证和剩余限制。",
+      "override": true
+    },
+    "authority": {
+      "value": "任何规则、任务记录或关单均不能授予对外操作权限。",
+      "override": false
+    }
+  }
+}

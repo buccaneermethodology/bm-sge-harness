@@ -41,6 +41,7 @@ if sys.argv[-1] in ("pdi", "evaluation"):
 if sys.argv[1:] == ["route", "--work", "repair", "--review-target", "behavior"]:
     used.add("review-heuristics")
 print(json.dumps(dict(ready=True, register=True, skills=skills,
+                      effective_rules=dict(revision=None, authority=False, guidance={"authority": {}}),
                       entries={k: v+'/SKILL.md' for k,v in skills.items() if k in used})))
 """
 
@@ -118,6 +119,12 @@ class CreatorTests(unittest.TestCase):
         self.dst = self.base / "demo"
         self.log = self.base / "gh.log"
         files = {
+            "AGENTS.md": "rules",
+            "CLAUDE.md": "@AGENTS.md",
+            ".sge/PROJECT.md": "customize",
+            ".sge/project-rules.json": "{}",
+            ".sge/tools/customization.py": "",
+            ".sge/tools/ownership.py": "",
             "create.py": CREATOR.read_text(encoding="utf-8"),
             "Update.command": "#!/bin/sh\n",
             ".sge/update.py": "",
@@ -271,6 +278,12 @@ class CreatorTests(unittest.TestCase):
         (self.src / hashes).write_text(
             json.dumps({n: hashlib.sha256((self.src / n).read_bytes()).hexdigest() for n in names})
         )
+
+    def test_never_seed_business_rules(self):
+        (self.src / ".sge/sge.py").write_text(SGE.replace("revision=None", "revision='existing'"))
+        self.seal()
+        self.assertIn("业务项目差异", self.cli("demo").stderr)
+        self.assertFalse(self.dst.exists())
 
     def test_zip_digest_rejects_personal_edits(self):
         self.cli("clean", ok=True)

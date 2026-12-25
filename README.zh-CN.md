@@ -1,10 +1,16 @@
-# BM-SGE-Harness · v0.5.0 稳定版
+# BM-SGE-Harness · v0.6.0 稳定版
+
+[项目长期要求](.sge/PROJECT.md) · [指令共存和 Git 归属](.sge/ADOPTION.md) · [更新与回滚](.sge/UPDATE.md)
+
+**v0.6.0 新增项目定制。** 直接告诉 Agent 哪些要求以后都要遵守。项目差异、范围和历史保存在 `BM-SGE.project.md`，用 `python3 .sge/sge.py rules` 查看来源。路径约束在收尾时检查，文字要求仍需逐项核验。升级保留定制文件，遇到不相容的规则先停下，等待用户决定。
+
+**从 v0.5.0 首次升级时**，旧工具还没有新版入口和仓库归属检查。为使用这些保护，将核验过的 v0.6.0 ZIP 解压到项目外，从独立新版目录运行 `python3 -I -B .sge/update.py --target "../我的项目" --dry-run`，核对结果后去掉 `--dry-run` 再运行。产品原有开发约定留在受管段之外。
 
 把开发约定、任务记录和七项技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
 
 [English](README.md) · [协作分工](kb/docs/strategy/Strategy_Human_AI_Development.md) · [如何验收](kb/docs/strategy/Strategy_Capability_Delivery.md) · [任务登记](Dashboard/Sessions.md)
 
-[下载 v0.5.0 完整 ZIP，默认七项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.5.0/bm-sge-harness-v0.5.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[下载 v0.6.0 完整 ZIP，默认七项](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.6.0/bm-sge-harness-v0.6.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
 **接手时先看还有什么没做。** 从[看板](Dashboard/README.md)进入任务。普通任务一页读完，多轮或高风险任务自动分成目标、执行和收尾三页。新增条件与旧证据分开保留。源码导入可以预检遗漏，正式暂存、提交和远端分别核对。新任务在收尾前需逐项 `record`，详见[日常用法](.sge/JOURNAL.md)。升级旧项目如需同步未修改的策略，请先读[升级选项](.sge/UPDATE.md)。
 
@@ -88,7 +94,7 @@ flowchart TD
 - 已配置可信 SSH 时，可用 `python3 create.py my-app --private --ssh`（公开用 `--public`）。必须核实 SSH 登录的是同一账号，仍需上述建仓 API 权限。
 - **交互预检失败**时，按 `1` 只建本地，按 `2` 改用 SSH 重新检查，直接回车退出。非交互命令预检失败以非零状态退出，项目尚未创建。预检通过也可能被 GitHub 拒绝。
 
-**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。v0.5.0 ZIP 默认包含七项技能。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
+**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。v0.6.0 ZIP 默认包含七项技能。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
 
 ## 创建或上传中断怎么办？
 

@@ -13,7 +13,7 @@ import tempfile
 import uuid
 from typing import NamedTuple
 
-from . import skills
+from . import skills, customization, ownership
 from .common import review_mode, unique
 
 LOCK = ".sge/skills.lock.json"
@@ -235,6 +235,9 @@ def _inventory(root):
 def _split(data):
     """返回原始前缀、受管段、原始后缀。禁止猜测损坏段的边界。"""
     data.decode("utf-8")
+    remainder = data.replace(BEGIN, b"").replace(END, b"")
+    if re.search(rb"<!--\s*BM[-_ ]?SGE\s*:", remainder, re.I):
+        raise ValueError("疑似损坏的 BM-SGE 标记，请先核对")
     if BEGIN not in data and END not in data:
         return data, b"", b""
     if data.count(BEGIN) != 1 or data.count(END) != 1 or data.index(BEGIN) > data.index(END):
@@ -306,6 +309,9 @@ def _plan(source, target, previous, upgrade, conflicts, kept):
                 left, block, right = _split(local)
             except ValueError:
                 conflicts[name] = "原指令编码或受管段异常"
+                continue
+            if name in base and (not block or _hash(block) != base[name]):
+                conflicts[name] = "受管段偏离接入基线，请保存本地改动并核对后重试"
                 continue
             if FULL.search((left + b"\n" + right).decode("utf-8")):
                 conflicts[name] = "已有完整 SGE 约束，请先人工核对"
@@ -531,7 +537,8 @@ def _commit(target, head, previous, base, changes, rollback, *, verify=None):
             else _backup(target, previous["id"], base, changes, new_dirs)
         )
         if verify:
-            _verify_backup(target, revision, changes)
+            if not rollback:
+                _verify_backup(target, revision, changes)
             verify(False)
         for name, (old, new) in changes.items():
             if _read(target, name) != old:
@@ -546,7 +553,8 @@ def _commit(target, head, previous, base, changes, rollback, *, verify=None):
         _prune_empty(target, candidates)
         if verify:
             verify(True)
-            _verify_backup(target, revision, changes)
+            if not rollback:
+                _verify_backup(target, revision, changes)
         if _read(target, STORE + "/HEAD") != head:
             raise ValueError("写入期间基线指针发生变化")
         pointer = File(revision.encode(), 0o600)
@@ -598,7 +606,8 @@ def _commit(target, head, previous, base, changes, rollback, *, verify=None):
         lock.rmdir()
 
 
-def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=False) -> dict:
+def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=False,
+          doc_limit=ownership.LIMIT) -> dict:
     """默认只预览。出现任一冲突时整批不写入，非法参数或不安全路径抛出 ValueError。"""
     try:
         if any(type(flag) is not bool for flag in (apply, upgrade, rollback)):
@@ -608,6 +617,7 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
         source, target = _root(source), _root(target)
         if source.is_relative_to(target) or target.is_relative_to(source):
             raise ValueError("模板与目标目录不得相同或嵌套")
+        ownership.repository(target, DOCS | {".sge/project.json"})
         _check_store(target)
         if _path(target, STORE + "/lock").exists():
             raise ValueError("接入目录已锁定，请核实是否有其他写入或中断")
@@ -623,14 +633,26 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
             if upgrade and not previous["id"]:
                 previous["base"] = _legacy_base(target)
             base, changes = _plan(source, target, previous, upgrade, conflicts, kept)
+        warnings, verify_rules, view = customization.preflight(target, changes, conflicts, rollback=rollback)
+        if view:
+            kept.append(customization.FILE)
+        verify_owner = boundary(target, base, changes, conflicts, warnings, doc_limit, rollback=rollback)
+
+        def verify(done):
+            verify_owner(done)
+            verify_rules(done)
+
         pending = bool(changes or base != previous["base"] or rollback)
         applied = bool(apply and not conflicts and pending)
         revision = previous["id"] if rollback else ""
         if applied:
-            new_id = _commit(target, head, previous, base, changes, rollback)
+            verify(False)
+            new_id = _commit(target, head, previous, base, changes, rollback, verify=verify)
             if not rollback:
                 revision = new_id
         return {
+            "warnings": warnings,
+            "effective_rules": view,
             "action": "rollback" if rollback else "upgrade" if upgrade else "adopt",
             "applied": applied,
             "changes": sorted(changes),
@@ -642,3 +664,54 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
         }
     except (OSError, KeyError, AttributeError, TypeError, OverflowError) as exc:
         raise ValueError(f"接入失败，检查文件、权限和备份清单 ({type(exc).__name__})") from exc
+
+
+def boundary(target, names, changes, conflicts, warnings, limit, *, installed=False, baseline=None, rollback=False):
+    """按最终内容检查指令，返回事务可复用的只读复验函数。"""
+    from .common import require
+    require(type(limit) is int and limit > 0, "请指定正整数的指令字节上限")
+    names = set(names) | changes.keys() | DOCS
+    creating = [n for n, (old, new) in changes.items() if new and not old and not rollback]
+    identity = ownership.repository(target, names, creating=creating)
+    warnings.append("Git 根归属已核对，沿用现有工作树。" if identity else
+                    "独立目录未初始化 Git，本操作不会建仓。")
+    if any(p.name.casefold() == "agent.md" for p in target.iterdir()):
+        warnings.append("根目录 Agent.md 不是默认入口，请核对后自行合入 AGENTS.md，原件保持不动。")
+    warnings.append("仅核对根目录，子目录指令可能优先，累计长度和实际加载请在工作目录复核。")
+    override = _read(target, "AGENTS.override.md")
+    if override and override.data.strip():
+        conflicts["AGENTS.override.md"] = "非空根覆盖文件会遮挡 AGENTS.md。请自行核对并合并或移走覆盖文件后重试。"
+    current = {name: _read(target, name) for name in DOCS}
+    after = {n: changes[n][1] if n in changes else current[n] for n in DOCS}
+    for name, item in after.items():
+        try:
+            data = item.data if item else b""
+            left, block, right = _split(data)
+            if installed:
+                require(block, "未发现受管段，请从独立模板核对接入状态")
+                expected = (baseline or {}).get(name)
+                if expected:
+                    require(_hash(block) == expected, "受管段偏离接入基线，请先保存并核对本地变更")
+                else:
+                    warnings.append(f"{name} 无可核验接入基线，仅核对结构，未证明受管段与官方一致。")
+            if block:
+                require(left.rfind(b"<!--") <= left.rfind(b"-->"),
+                        "受管段可能被未闭合的注释隐藏，请核对原指令")
+            outside = (left + b"\n" + right).decode()
+            require(not FULL.search(outside) and not re.search(
+                r"(?:忽略|禁用|禁止使用|不要执行|不加载|ignore|disable|do not use).{0,24}"
+                r"(?:BM[- ]SGE|\.sge[/\\]|sge\.py|AGENTS\.md)", outside, re.I),
+                "段外约定可能禁用入口或要求其他治理方式，请确认并调和原有约定")
+            if name == "AGENTS.md":
+                require(len(data) <= limit, f"根指令合并后 {len(data)} 字节，超过 {limit} 字节，可能截断。"
+                        "请拆分约定或确认宿主实际限制后传 --project-doc-max-bytes")
+        except ValueError as exc:
+            conflicts.setdefault(name, str(exc))
+
+    def verify(done):
+        require(ownership.repository(target, names) == identity, "Git 归属、提交或索引在操作期间变化，请重新预览")
+        require(_read(target, "AGENTS.override.md") == override, "根覆盖文件在操作期间变化")
+        for name, item in (after if done else current).items():
+            require(_read(target, name) == item, f"{name} 在操作期间变化，请保留现场并重试")
+
+    return verify

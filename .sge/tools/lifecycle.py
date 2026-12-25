@@ -235,6 +235,7 @@ def active(project, source, skills, config, args, identities):
     row = rows[sid][1]
     dest, rec = record_for(project, sid, row)
     route = rec["route"]
+    args.task_work = route["work"]
     recorded = route.get("skill_sources", {})
     requested = {k for k, v in recorded.items() if v["source"] == "global"}
     require(requested == set(args.global_skill),

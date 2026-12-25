@@ -1,10 +1,16 @@
-# BM-SGE-Harness · v0.5.0 stable
+# BM-SGE-Harness · v0.6.0 stable
+
+[Project rules](.sge/PROJECT.md) · [Adoption and Git ownership](.sge/ADOPTION.md) · [Update and rollback](.sge/UPDATE.md)
+
+**New in v0.6.0.** Tell your agent which requirements should apply from now on. It can record project differences in `BM-SGE.project.md`, with scope and history. Run `python3 .sge/sge.py rules` to see their sources. Path checks run at completion. Text requirements still need human or agent verification. Updates preserve the file and pause for decisions on incompatible rules.
+
+**Coming from v0.5.0?** The old updater lacks the new entry point and repository checks. For those checks on the first migration, unpack the verified v0.6.0 ZIP outside the app. From that separate package run `python3 -I -B .sge/update.py --target "../my-app" --dry-run`, then repeat without `--dry-run` after reviewing the result. Keep existing instructions outside the managed block.
 
 A project template for people working with coding agents. Ask for a fix in plain language. The agent should select the relevant skills, reproduce the problem and leave evidence for the next contributor.
 
 [中文快速入门](README.zh-CN.md) · [Team roles](kb/docs/strategy/Strategy_Human_AI_Development.md) · [Delivery policy](kb/docs/strategy/Strategy_Capability_Delivery.md) · [Task history](Dashboard/Sessions.md)
 
-[Download v0.5.0 ZIP (seven bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.5.0/bm-sge-harness-v0.5.0.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[Download v0.6.0 ZIP (seven bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.6.0/bm-sge-harness-v0.6.0.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
 **Follow a task across sessions.** Each acceptance item links to its source, owner and evidence. A short task fits on one page. Multi-round work links goals, execution history and closeout. `resume` lists open items first. Use [the command guide](.sge/JOURNAL.md) for scope changes, import checks and risk changes. New tasks require an explicit `record` before completion. See [upgrade options](.sge/UPDATE.md) to include unmodified strategy templates.
 
@@ -88,7 +94,7 @@ flowchart TD
 - Already use trusted SSH? Try `python3 create.py my-app --private --ssh` (or replace `--private` with `--public`). SSH must authenticate as the same account. The repository creation API still needs the scopes above.
 - **If interactive preflight fails**, choose `1` for local only, `2` to check again over SSH, or Return to exit. Non-interactive commands exit with a nonzero status and no project created. GitHub can still reject a request after preflight.
 
-**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. The v0.5.0 ZIP includes all seven skills. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
+**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. The v0.6.0 ZIP includes all seven skills. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
 
 ## If creation or upload stops
 
