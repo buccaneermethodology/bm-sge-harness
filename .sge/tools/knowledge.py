@@ -141,9 +141,9 @@ def _page(key, data):
 
 REQUIRED = {
     "human_ai_development": {"roles", "selection", "sources", "scope", "change", "risk",
-                             "execution", "review", "closeout", "knowledge", "adoption"},
+                             "execution", "review", "closeout", "knowledge", "adoption", "dashboard"},
     "capability_delivery": {"agreement", "risk", "work_routes", "verification", "knowledge",
-                            "decision", "skill_sources", "continuation"},
+                            "decision", "skill_sources", "continuation", "stage_evidence"},
 }
 PROJECT_FIELDS = ("source_repository", "validation_command", "review_process", "owner",
                   "exceptions", "decision_source")

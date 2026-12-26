@@ -46,7 +46,24 @@ def parser():
         p.add_argument("--external", action="store_true")
         p.add_argument("--facts", type=Path, help="complete classification JSON facts")
         p.add_argument("--goal", required=command == "start", default="")
-    p.add_argument("--track", default="BI-001")
+    reg = cmds.add_parser("register", help="仅登记待办，读回后停止")
+    reg.add_argument("--goal", required=True)
+    reg.add_argument("--source", required=True)
+    reg.add_argument("--accept", required=True, action="append")
+    reg.add_argument("--track", required=True)
+    p.add_argument("--track")
+    p.add_argument("--id", help="按已登记编号开工")
+    for key in ("deliverable","boundary","depends","first"):
+        reg.add_argument("--"+key, required=True)
+        p.add_argument("--"+key)
+    stage = cmds.add_parser("stage", help="从在册任务选择本批成员，不开工")
+    stage.add_argument("--id", required=True)
+    stage.add_argument("--member", required=True, action="append")
+    stage.add_argument("--goal", required=True)
+    stage.add_argument("--accept", required=True)
+    cancel = cmds.add_parser("cancel")
+    for key in ("id","reason","source"):
+        cancel.add_argument("--"+key, required=True)
     p.add_argument("--builder", required=True)
     p.add_argument("--accept", required=True, action="append", help="每个独立验收项重复一次")
     p.add_argument("--source", default="首次任务要求")
@@ -166,8 +183,12 @@ def main(args):
     config = dict(config, **view["machine"])
     if cmd == "rules":
         return view
-    result = dispatch(args, project, config, mode)
-    if cmd in ("route", "start", "resume", "continue", "finish", "record", "amend", "note",
+    if cmd in ("register","start","stage","cancel","continue","record","amend","note","finish"):
+        with board.locked(project):
+            result = dispatch(args, project, config, mode)
+    else:
+        result = dispatch(args, project, config, mode)
+    if cmd in ("register","cancel","stage","route", "start", "resume", "continue", "finish", "record", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
     return result
@@ -195,6 +216,8 @@ def dispatch(args, project, config, mode):
         return verify_history(project, board.batch(project, args.id), args.id, args.phase)
     if cmd == "inspect-import":
         return inventory.compare(project, args.upstream.resolve(), args.ref, args.into, config)
+    if cmd in ("register","stage","cancel"):
+        return board.manage(project,shared,SOURCE,args)
     if cmd == "overview":
         return lifecycle.overview(project, SOURCE, shared)
     if cmd == "kb-check":

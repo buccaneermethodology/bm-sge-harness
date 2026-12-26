@@ -1,5 +1,6 @@
 """从开工原件与追加记录重建任务。收尾、展示和检查共用同一回放。"""
 import re
+import html
 from pathlib import Path
 from urllib.parse import quote
 
@@ -38,7 +39,7 @@ def evidence(dest, name):
 
 
 def initial(args, route, baseline):
-    plan = dict(version=1, stage=args.stage, source=args.source, counterexample=args.counterexample,
+    plan = dict(version=1, case_tracking=True, stage=args.stage, source=args.source, counterexample=args.counterexample,
                 level=args.level, criteria=args.accept, predecessor=None,
                 authorization=args.authorization, target=args.target)
     require(filled(*args.accept, args.source) and (not args.stage or filled(args.stage)),
@@ -150,6 +151,19 @@ def apply(dest, record, items, event, root=None):
                            target["counterexample"] or event["counterexample"]),
                 "execution_facts_or_counterexample_required: " + key)
         name = event["evidence"]
+        if record["plan"].get("case_tracking"):
+            require(Path(name).parts and Path(name).parts[0] not in {"Progress.md","registration.json","cancel.json"},
+                    "execution_evidence_required")
+            cases = target.setdefault("unresolved_cases", [])
+            same = [c for c in cases if (c["entry"], c["input"]) == (event["entry"], event["input"])]
+            if event["outcome"] == "passed" and cases:
+                require(same, "unmatched_retest: "+key)
+                require(filled(event["before"]), "reproduction_or_control_required: "+key)
+                require(not any(c["sha256"] == event["sha256"] or c["evidence"] == name for c in cases),
+                        "retest_evidence_reuse: "+key)
+                cases[:] = [c for c in cases if c not in same]
+            elif event["outcome"] != "passed":
+                cases.append({k:event[k] for k in ("entry","input","evidence","sha256","observed")})
         require(evidence(dest, name) == event["sha256"], "evidence_drift: " + name)
         if event["outcome"] == "passed":
             if key not in specialist(record) and set(record["route"]["work"]) & {"repair", "experiment"}:
@@ -165,6 +179,8 @@ def apply(dest, record, items, event, root=None):
         target.update(status=event["outcome"], evidence=name, owner=event["owner"],
                       counterexample=target["counterexample"] or event["counterexample"],
                       observed=event["observed"])
+        if target.get("unresolved_cases") and event["outcome"] == "passed":
+            target.update(status="failed",observed="另有未复验样本，见逐次记录")
     else:
         raise ValueError("unknown_event")
 
@@ -255,6 +271,10 @@ def pointer(record, state, done):
         status += f" · 范围变更 {edits} 次，详见记录"
     if state["pending"]:
         status += " · 待办 " + "、".join(state["pending"])
+    if record["plan"].get("case_tracking"):
+        status += " · " + record["registration"]["row"][7]
+        if not done and any(v["status"] in ("failed","blocked") for v in state["pending"].values()):
+            status += " · 有失败或受阻，查执行页"
     return status + " <!-- " + state["head"] + " -->"
 
 
@@ -264,6 +284,13 @@ def handover(record, state):
         last = state["events"][-1]
         return prefix + last["owner"] + " · " + last["next"]
     if state["pending"]:
+        if record["plan"].get("case_tracking"):
+            if not state["events"]:
+                return prefix + html.unescape(record["registration"]["row"][6])
+            key, item = next(iter(state["pending"].items()))
+            cases = item.get("unresolved_cases")
+            return prefix + item["owner"] + (" 复验 "+key+" "+cases[0]["input"] if cases
+                                             else " 核对 "+key+" "+item["expected"])
         return prefix + "核对 " + "、".join(state["pending"])
     return "核对证据后执行 finish"
 
@@ -288,6 +315,8 @@ def actions(record, state, final=None):
     for name in specialist(record):
         entry = state["items"][name]
         facts[name] = (entry.get("evidence", "已选，待记录"), OUTCOME[entry["status"]])
+    if record["plan"].get("case_tracking"):
+        facts[routing.BOARD] = ("scripts/validate_dashboard.py","表结构检查，不证明内容验收或人工阅读")
     return {key: dict(entry=value[0], result=value[1], source=route["skill_sources"][key]["source"])
             for key, value in facts.items()}
 
@@ -301,6 +330,10 @@ def pages(record, state, final=None):
     intro = [f"# {record['id']} · {clean(record['goal'])}", "",
              f"主线 {clean(record['track'])} · 阶段 {clean(plan['stage'] or '单项任务')} · "
              f"实施 {clean(record['builder'])} · [登记](../../Sessions.md) · [跨任务决定](../../Decisions.md)"]
+    if plan.get("case_tracking"):
+        row = record["registration"]["row"]
+        intro += ["", "首次登记范围及依赖 · "+row[7], "", "登记首步见本页末尾的首次登记。",
+                  "", "仅按所列证据判断。外部操作、业务批准和独立复核须分别查证。"]
     if "legacy_start" in record:
         intro[-1] = intro[-1].replace("../../", "../../../")
     goal = ["## 目标和验收条件", "", "[开工原件](start.json) · " + clean(record["accept"])]
@@ -322,6 +355,13 @@ def pages(record, state, final=None):
     for name, row in actions(record, state, final).items():
         execution += [f"- `{name}` · {clean(row['source'])} · {clean(row['entry'])} · {clean(row['result'])}"]
     execution += ["", "### 逐次记录"]
+    if plan.get("case_tracking"):
+        execution += ["", "从验收项反查原件。下列编号对应事件，失败后须保留修复说明和原输入。"]
+        for key in items:
+            refs = [f"[{n}](events/{n:06d}.json)" for n, e in enumerate(events,1)
+                    if e.get("item")==key]
+            execution += ["", key+" · "+(" → ".join(refs) if refs else "未执行")]
+    failures = {}
     for n, e in enumerate(events, 1):
         title = f"[第 {n} 条](events/{n:06d}.json) · {clean(e['owner'])} · "
         if e["kind"] == "note":
@@ -336,6 +376,13 @@ def pages(record, state, final=None):
                     + " · 输入 " + clean(e["input"])
                     + ((" · 原现象或对照 " + clean(e["before"])) if e["before"] else "")
                     + " · 观察 " + clean(e["observed"]) + " · " + link(e["evidence"]))
+            if plan.get("case_tracking"):
+                case = (e["item"], e["entry"], e["input"])
+                if e["outcome"] != "passed":
+                    failures.setdefault(case, []).append(n)
+                elif case in failures:
+                    text += " · 复验对应 " + "、".join(f"[第 {i} 条](events/{i:06d}.json)"
+                                                     for i in failures.pop(case))
         execution += ["", "- " + title + text]
     if not events:
         execution += ["", "尚无执行证据。"]

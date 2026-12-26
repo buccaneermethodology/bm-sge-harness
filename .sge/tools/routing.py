@@ -144,7 +144,7 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
         classification=result["classification"],
         skills=required,
         optional_unavailable=[],  # 兼容旧版输出格式。缺失的随附技能会在解析阶段阻断。
-        next=("start or resume" if register else "answer" if readonly else "mechanical check"),
+        next=("先核对主线与主表，已有任务 resume，缺项 register 后读回，获准才 start --id。批次见 .sge/DASHBOARD.md" if register else "answer" if readonly else "mechanical check"),
     )
 
 

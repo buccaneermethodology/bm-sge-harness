@@ -175,7 +175,7 @@ class Lifecycle(unittest.TestCase):
         self.legacy = True
         self.capture()
         table = self.root / "Dashboard/Sessions.md"
-        page = self.ev.parent / "README.md"
+        page = self.ev.parent / "Progress.md"
         open_row, draft = table.read_bytes(), page.read_bytes()
         self.cli("finish", "--id", "S-001")
         self.legacy = False

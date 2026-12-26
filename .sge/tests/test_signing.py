@@ -34,6 +34,11 @@ class History(unittest.TestCase):
         start = batch / "start.json"
         rec = json.loads(start.read_bytes())
         del rec["plan"]
+        # 旧版单入口没有分离的登记文件和执行页。
+        rec.pop("registration")
+        rec.pop("deliverable")
+        (batch / "registration.json").unlink()
+        (batch / "Progress.md").unlink()
         rec["pre"] = False
         rec["rules"] = "0" * 64
         if service:
@@ -42,6 +47,7 @@ class History(unittest.TestCase):
         table = self.root / "Dashboard/Sessions.md"
         rows = table.read_text().splitlines()
         cells = rows[-1].split("|")
+        cells[5] = cells[5].replace("Progress.md","README.md")
         cells[4] = " done " if done else " doing "
         cells[-2] = " 原任务 "
         rows[-1] = "|".join(cells)

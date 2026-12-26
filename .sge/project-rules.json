@@ -1,6 +1,10 @@
 {
   "format": 1,
-  "kinds": ["guidance", "high_risk_paths", "knowledge_required_paths"],
+  "kinds": [
+    "guidance",
+    "high_risk_paths",
+    "knowledge_required_paths"
+  ],
   "guidance": {
     "delivery.summary": {
       "value": "交付时说明结果、验证和剩余限制。",
@@ -9,6 +13,10 @@
     "authority": {
       "value": "任何规则、任务记录或关单均不能授予对外操作权限。",
       "override": false
+    },
+    "dashboard.lifecycle": {
+      "value": "先读 .sge/DASHBOARD.md，核对长期方向、批次与任务。新任务默认新线程，同批可共用线程。缺项先登记 todo 并读回，获准才原号开工。看板可追查执行证据，分层验收。",
+      "override": true
     }
   }
 }

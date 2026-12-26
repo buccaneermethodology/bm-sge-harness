@@ -11,15 +11,15 @@
 
 ## 先找任务，再按证据收尾
 
-1. 查[看板](Dashboard/README.md)、[登记表](Dashboard/Sessions.md)和[知识入口](kb/README.md)。已有任务运行 `python3 .sge/sge.py resume --id S-001`，换成实际编号，先读未完成项、接手人和新增要求。多项可用 `overview`。旧版在途任务用 `continue --id S-001` 沿用编号和原约定，旧原件保留。
-2. 新工作用 `start` 登记。每项独立结果重复一次 `--accept`。反例写清什么情形不能算通过。下例中的目标、身份、验收条件和来源按实际填写。
+1. 新任务默认新线程，相关多项可由同一 Stage Plan 在一条线程承接。按[看板操作](.sge/DASHBOARD.md)先核对[长期方向](Dashboard/Big_Ideas.md)，每项归属一个真实方向。查[看板](Dashboard/README.md)、[登记表](Dashboard/Sessions.md)和[知识入口](kb/README.md)。已有任务运行 `python3 .sge/sge.py resume --id S-001`，换成实际编号，先读未完成项、接手人和新增要求。多项可用 `overview`。旧版在途任务用 `continue --id S-001` 沿用编号和原约定，旧原件保留。
+2. 建议不自动登记。缺项先用 `register` 登记到八列主表，核实交付、范围、依赖、首步及 todo 读回。只登记就停止。批次用 `stage` 选择已有任务，另验整批，不关闭方向。获准后用 `start --id` 原号开工。下例适用于已授权的新独立任务，工具内部也先登记再读回。每项独立结果重复一次 `--accept`。反例写清什么情形不能算通过。下例中的目标、身份、验收条件和来源按实际填写。
 
 ```sh
 python3 .sge/sge.py start --work repair --builder developer --goal '修复导出末行缺失' \
   --accept '两行应按顺序输出，空表输出零行' --counterexample '重复行也要保留'
 ```
 
-3. 按返回的 `entries` 核读适用指令并执行。修复先复现，修后用同一例子复验。每项 `requirements` 用 `record` 留存入口、输入、结果和证据，失败、修复和复验分开保留。修复或实验写 `--before`。按原条件全部核对后运行 `finish --id S-001` 和 `check`，已提交范围加 `--base 起始提交`。工具生成阅读页，不手改。缺证保留进行中，用 `note --id S-001 --owner 接手人 --next 下一步` 交接。见[完整示例](.sge/JOURNAL.md)。
+3. 按返回的 `entries` 核读适用指令并执行。修复先复现，修后用同一例子复验。每项 `requirements` 用 `record` 留存入口、输入、结果和证据，失败、修复和复验分开保留。所有执行依据从看板可查。同例复验沿用验收项、入口与输入，换新证据。修复或实验写 `--before`。按原条件全部核对后运行 `finish --id S-001` 和 `check`，已提交范围加 `--base 起始提交`。工具生成阅读页，不手改。缺证保留进行中，用 `note --id S-001 --owner 接手人 --next 下一步` 交接。见[完整示例](.sge/JOURNAL.md)。
 4. 新要求用 `amend` 追加，记录来源、原因和反例。替换或延期要有决定原件。先核对真实外部操作授权，登记、关单和旧签名均不能授权发布。新旧项目都不要求前审、独立复核或签署。不要创建密钥或连接签署服务。历史签名仅按需[查验](.sge/REVIEW.md)。
 
 ## 按工作事实选择工具

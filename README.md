@@ -14,7 +14,7 @@ A project template for people working with coding agents. Ask for a fix in plain
 
 **Follow a task across sessions.** Each acceptance item links to its source, owner and evidence. A short task fits on one page. Multi-round work links goals, execution history and closeout. `resume` lists open items first. Use [the command guide](.sge/JOURNAL.md) for scope changes, import checks and risk changes. New tasks require an explicit `record` before completion. See [upgrade options](.sge/UPDATE.md) to include unmodified strategy templates.
 
-**No signing setup.** New and upgraded projects use `start`, `record` and `finish`. Run `continue` for open legacy tasks. [Historical signatures](.sge/REVIEW.md) can be checked separately.
+**No signing setup.** [Dashboard workflow](.sge/DASHBOARD.md) · `register` → `todo` → `start --id` → `record` → `finish`. Run `continue` for open legacy tasks. [Historical signatures](.sge/REVIEW.md) can be checked separately.
 
 ## Where should the product source live?
 

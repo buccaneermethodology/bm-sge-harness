@@ -39,7 +39,7 @@ python3 -I -B .sge/update.py --target "../我的 APP" --with-strategies --dry-ru
 python3 -I -B .sge/update.py --target "../我的 APP" --with-strategies
 ```
 
-该选项把两份策略 JSON 和对应两份 Markdown 纳入同一备份和回滚。任一与旧官方包不符就整批停止。已有定制可用默认升级保留本地知识，再由维护者对照新版手工整合。运行 `strategy-check` 查看缺少的章节和项目决定。已有 Dashboard 保持原样，可在本地首页链接到 `../.sge/JOURNAL.md`。
+该选项把两份策略 JSON 和对应两份 Markdown 纳入同一备份和回滚。任一与旧官方包不符就整批停止。已有定制可用默认升级保留本地知识，再由维护者对照新版手工整合。运行 `strategy-check` 查看缺少的章节和项目决定。已有 Dashboard 保持原样。升级后由 AGENTS 和 CLAUDE 进入[当前看板操作](DASHBOARD.md)。用 rules、strategy-check、overview 核对差异与主表，保留的旧策略缺少新版章节时按提示人工对照。
 
 旧记录不会被自动改写。
 

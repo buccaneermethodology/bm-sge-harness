@@ -103,12 +103,32 @@ def limits(project, config, record, changeset, kb=None, state=None):
 def start(project, skills, source, args, route):
     require(route["register"], "use_route_only_for_consultation_or_copy")
     lines, rows, tracks = board.read(project, skills, source)
-    require(args.track in tracks, "missing_track")
+    sid = args.id
+    if sid:
+        require(sid in rows and rows[sid][1][3] == "todo", "unknown_or_inactive_task")
+        row = rows[sid][1]
+        info = board.manual(board.batch(project,sid), row)
+        args.track = args.track or row[1]
+        require(args.track == row[1] and row[2] == board.cell(args.goal)[:100]
+                and (info.get("goal", args.goal) == args.goal)
+                and (info.get("criteria") == args.accept if info.get("criteria") else
+                     row[5] == board.cell(" ".join(args.accept))[:150]), "registration_binding_mismatch")
+        args.deliverable = args.deliverable or row[4].split("]")[0][1:]
+    else:
+        require(args.track or len(tracks)==1,"select_track")
+        args.track = args.track or next(iter(tracks))
+        args.deliverable = args.deliverable or "记录"
+        args.boundary = args.boundary or "、".join(args.scope) or args.goal
+        args.depends = args.depends or "未声明，开工核实"
+        args.first = args.first or args.builder+" 核对首项 "+args.accept[0]
+        sid = "S-%03d" % (max((int(i[2:]) for i in rows), default=0) + 1)
+    require(args.track in tracks and tracks[args.track][3] in {"doing","todo"}, "missing_track")
     require(args.goal.strip() and re.fullmatch(r"[\w.@+-]+", args.builder), "incomplete_contract")
-    for sid, (_, row) in rows.items():
-        if row[3] == "doing" and row[2] == board.cell(args.goal)[:100]:
-            raise ValueError("already_registered: resume --id " + sid)
-    sid = "S-%03d" % (max((int(i[2:]) for i in rows), default=0) + 1)
+    board.label(args.deliverable,sid)
+    stages = board.plans(project,rows)
+    if args.stage and args.stage.startswith("SP-"):
+        require(re.fullmatch(r"SP-[0-9]{3,}", args.stage), "invalid_stage")
+        require(args.stage in stages and sid in stages[args.stage]["members"], "not_stage_member")
     rec = dict(id=sid, track=args.track, goal=args.goal, accept="\n".join(args.accept),
                builder=args.builder, contract=args.contract, scope=args.scope, protocol="proportional",
                rules=rule_hash(source), route=route, baseline=changes.baseline(project))
@@ -117,7 +137,15 @@ def start(project, skills, source, args, route):
     if rec["plan"]["predecessor"]:
         require(not changes.paths(project, rec["baseline"]["head"]), "clean_handoff_base_required")
     items = journal.scope(rec)
-    board.add(project, lines, rec)
+    if not args.id:
+        info = board.reserve(project,skills,source,lines,rows,tracks,args)
+        lines, rows, _ = board.read(project,skills,source)
+    rec["registration"] = dict(info,started=board.now())
+    rec["deliverable"] = board.label(args.deliverable,sid,"Progress")
+    if args.stage in stages:
+        rec["stage_entry"] = stages[args.stage]["entry"]
+        rec["stage_hash"] = digest(safe(project,rec["stage_entry"]).with_name("plan.json").read_bytes())
+    board.begin(project, lines, rows, rec, args.deliverable)
     _, rows, _ = board.read(project, skills, source)
     require(rows[sid][1][3] == "doing", "registration_readback_failed")
     return dict(id=sid, route=route, entries=routing.entries(route, skills), requirements=items,
@@ -134,7 +162,22 @@ def validate_contract(project, skills, rec):
 
 def record_for(project, sid, row):
     dest = board.batch(project, sid)
+    if not safe(dest, "start.json").exists():
+        info = board.manual(dest,row)
+        return dest, dict(id=sid,manual=True,registration=info,goal=info.get("goal",row[2]),accept=row[5])
+    require(row[3] in {"doing","done"}, "execution_in_plan: "+sid)
     rec = load(safe(dest, "start.json"))
+    if rec.get("stage_entry"):
+        path = safe(project,rec["stage_entry"])
+        require(path.name == "README.md" and path.is_file() and digest(safe(path.parent,"plan.json").read_bytes())
+                == rec["stage_hash"], "stage_drift: "+sid)
+    if "registration" in rec:
+        plan = rec["registration"]
+        require(row[4] == rec.get("deliverable",row[4]) and row[4].endswith("/Progress.md)") and plan["started"] and plan["row"][:4] == row[:3]+["todo"]
+                and board.validate_plan(dest,plan["row"]) == {"registered":None, **{k:v for k,v in plan.items() if k not in ("started","method")}}
+                and (dest/"registration.json").exists() == bool(plan.get("registered")), "registration_drift: "+sid)
+    else:
+        require(row[4] in {board.anchor(sid),board.anchor(sid,True)}, "registry_binding_mismatch")
     if row[4] == board.anchor(sid, True):
         original = rec
         fingerprint = digest((dest / "start.json").read_bytes())
@@ -196,7 +239,7 @@ def completion(dest, rec, state, candidate, kb):
     for p in dest.rglob("*"):
         require(not p.is_symlink(), "unsafe_evidence_link")
         name = p.relative_to(dest).as_posix()
-        if p.is_dir() or name in journal.PAGES | {"completion.json", "start.json"}:
+        if p.is_dir() or ("registration" in rec and name == "Progress.md") or name in journal.PAGES | {"completion.json", "start.json"}:
             continue
         require(p.is_file(), "unsupported_evidence")
         evidence[name] = digest(p.read_bytes())
@@ -220,7 +263,7 @@ def verify_pages(dest, rec, row):
         require(rec["baseline"]["head"], "initial_baseline_required")
         expected = completion(dest, rec, state, final["candidate"], final["kb"])
         require(path.read_bytes() == encoded(expected), "completion_or_evidence_drift")
-    journal.render(dest, rec, state, final, check=True)
+    board.project_pages(dest, rec, state, final, check=True)
     return state, final
 
 
@@ -234,6 +277,11 @@ def active(project, source, skills, config, args, identities):
     require(sid in rows, "unknown_task")
     row = rows[sid][1]
     dest, rec = record_for(project, sid, row)
+    if rec.get("manual"):
+        require(args.command == "resume", "no_machine_start: "+sid)
+        return dict(id=sid,state=row[3],goal=rec["goal"],accept=row[5],next=row[6],notes=row[7],
+                    registration=rec["registration"],machine_started=False,may_publish=False,
+                    batch=str(dest.relative_to(project)),status="readback_only")
     route = rec["route"]
     args.task_work = route["work"]
     recorded = route.get("skill_sources", {})
@@ -272,7 +320,7 @@ def active(project, source, skills, config, args, identities):
     require(rec["rules"] == rule_hash(source), "rules_changed: use trusted baseline")
     if args.command in ("note", "amend", "record"):
         state = journal.append(project, dest, rec, args, state)
-        journal.render(dest, rec, state)
+        board.project_pages(dest, rec, state)
         note = journal.handover(rec, state)
         board.update(project, lines, rows, sid, False, note, journal.pointer(rec, state, False))
         return dict(id=sid, next=note, pending=state["pending"], head=state["head"], may_publish=False)
@@ -286,7 +334,7 @@ def active(project, source, skills, config, args, identities):
     journal.validate_targets(project, dest, rec, state)
     final = completion(dest, rec, state, actual, kb)
     write(safe(dest, "completion.json"), encoded(final))
-    journal.render(dest, rec, state, final)
+    board.project_pages(dest, rec, state, final)
     board.update(project, lines, rows, sid, True, "", journal.pointer(rec, state, True))
     _, rows, _ = board.read(project, skills, source)
     verify_pages(dest, rec, rows[sid][1])
@@ -297,7 +345,9 @@ def active(project, source, skills, config, args, identities):
 def check(project, source, skills, config, base, ci=False):
     require(not ci or base, "ci_base_required")
     changes.check_index(project)
-    _, rows, _ = board.read(project, skills, source)
+    lines, rows, _ = board.read(project, skills, source)
+    stages = board.plans(project,rows)
+    manual_open = []
     root = safe(project, changes.BATCH)
     if root.exists():
         for item in root.iterdir():
@@ -335,7 +385,32 @@ def check(project, source, skills, config, base, ci=False):
         dest, record = record_for(project, sid, row)
         prefix = changes.BATCH + "Goal-" + sid + "/"
         touched = any(p.startswith(prefix) for p in actual) or sid not in old
+        if sid in old:
+            prior = [v.strip() for v in old[sid].strip("|").split("|")]
+            require(prior[1] == row[1] and (prior[3] not in {"done","cancelled"} or prior == row),
+                    "history_regression: "+sid)
+            for path in actual:
+                if path.startswith(prefix) and (path.rsplit("/",1)[-1] in
+                        {"start.json","registration.json","cancel.json","completion.json","plan.json"}
+                        or "/events/" in path):
+                    require(not changes.git(project,"ls-tree","-z",ref,"--",":(literal)"+path),
+                            "history_changed: "+path)
+        if record.get("manual"):
+            if sid in old:
+                prior = [s.strip() for s in old[sid].strip("|").split("|")]
+                require(prior[3] != "done" and (prior[3] != "cancelled" or prior == row)
+                        and not (prior[3]=="doing" and row[3]!="doing"), "history_regression: "+sid)
+                require(not any(p.startswith(prefix) and p.endswith(("/start.json","/registration.json"))
+                                and not (project/p).exists() for p in actual), "removed_original: "+sid)
+            if row[3] == "doing":
+                manual_open.append(sid)
+            continue
+        if record.get("stage_entry"):
+            stage = stages.get(record["plan"]["stage"], {})
+            require(stage.get("entry")==record["stage_entry"] and sid in stage["members"],"stage_drift")
         if row[3] != "done":
+            if "plan" in record:
+                verify_pages(dest,record,row)
             if touched or old.get(sid) != "| " + " | ".join(row) + " |":
                 pending.append(sid)
             continue
@@ -382,24 +457,35 @@ def check(project, source, skills, config, base, ci=False):
         status="verified",
         mode="range" if base else "working_tree",
         base=ref,
-        completed=completed,
+        completed=completed, manual_open=manual_open, stages=stages, warnings=board.warnings(lines,rows),
         ownership=owners,
         inspected=sorted(actual),
-        claim="仅核对可见变化与任务证据，不构成独立验收或对外操作授权。",
+        claim="仅核对可见变化与机器任务证据，人工在办未验收，不构成独立验收或对外操作授权。",
     )
 
 
 def overview(project, source, skills):
-    _, rows, _ = board.read(project, skills, source)
-    tracks = {}
+    lines, rows, directions = board.read(project, skills, source)
+    tracks = {key:{} for key in directions}
+    errors = {}
     for sid, (_, row) in rows.items():
-        dest, rec = record_for(project, sid, row)
-        plan = rec.get("plan", {})
-        state = journal.read(dest, rec) if plan else None
-        stage = plan.get("stage") or "未分阶段"
-        tasks = tracks.setdefault(row[1], {}).setdefault(stage, [])
-        tasks.append(dict(id=sid, goal=rec["goal"], status=row[3], next=row[6],
-                          pending=state["pending"] if state else None,
-                          decisions=[e for e in state["events"] if e["kind"] == "amend"] if state else [],
-                          entry=str(dest.relative_to(project) / "README.md")))
-    return dict(tracks=tracks, decisions="Dashboard/Decisions.md", verified=False, may_publish=False)
+        task = dict(id=sid,goal=row[2],status=row[3],next=row[6],notes=row[7],accept=row[5],
+                    entry="Dashboard/"+row[4].split("](")[1][:-1],pending=None,decisions=[])
+        stage = "未分阶段"
+        try:
+            dest,rec = record_for(project,sid,row)
+            task.update(goal=rec["goal"],machine_started=not rec.get("manual",False))
+            if rec.get("plan"):
+                state,_ = verify_pages(dest,rec,row)
+                stage = rec["plan"].get("stage") or stage
+                task.update(pending=state["pending"],decisions=[e for e in state["events"] if e["kind"]=="amend"])
+        except (ValueError,OSError,KeyError,TypeError,IndexError) as exc:
+            errors[sid] = str(exc)
+        tracks[row[1]].setdefault(stage,[]).append(task)
+    try:
+        stages = board.plans(project,rows)
+    except (ValueError,OSError,KeyError,TypeError) as exc:
+        errors["stages"] = str(exc)
+        stages = {}
+    return dict(tracks=tracks,directions=directions,stages=stages,errors=errors,
+                warnings=board.warnings(lines,rows),decisions="Dashboard/Decisions.md",verified=False,may_publish=False)

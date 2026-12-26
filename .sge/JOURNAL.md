@@ -1,6 +1,6 @@
 # 一项任务怎样从开工走到按证据收尾
 
-从[看板](../Dashboard/README.md)点开[任务登记](../Dashboard/Sessions.md)里的“记录”。普通任务看首页。多项要求、专项动作、高风险、指定阶段、失败或交接时，首页链接到 Goal.md、Execution.md、Closeout.md。未完成时最后一页显示阶段小结。在途旧任务用[原编号接续](REVIEW.md)。
+从[看板](../Dashboard/README.md)点开[任务登记](../Dashboard/Sessions.md)的交付链接。先看[方向、仅登记、原号开工、整体回查](DASHBOARD.md)。新任务的首次登记留在 README.md，当前进度见 Progress.md。普通任务看首页。多项要求、专项动作、高风险、指定阶段、失败或交接时，首页链接到 Goal.md、Execution.md、Closeout.md。未完成时最后一页显示阶段小结。在途旧任务用[原编号接续](REVIEW.md)。
 
 ## 一个普通修复
 

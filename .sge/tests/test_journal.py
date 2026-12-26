@@ -40,7 +40,7 @@ class Journal(unittest.TestCase):
         self.submit()
         self.cli("finish", *TASK)
         self.cli("check")
-        page = self.batch / "README.md"
+        page = self.batch / "Progress.md"
         self.assertIn("按证据收尾", page.read_text())
         self.assertFalse((self.batch / "Goal.md").exists())
         page.write_text("# 已验收")
@@ -81,7 +81,7 @@ class Journal(unittest.TestCase):
         self.ev.write_text("清单已与源树逐项比对")
         self.submit("R2")
         self.cli(*FINAL)
-        landing = (self.batch / "README.md").read_text()
+        landing = (self.batch / "Progress.md").read_text()
         self.assertIn("只核对发布清单", landing)
         self.assertNotIn("目标文件和版本完整", landing)
         self.assertIn("目标文件和版本完整", (self.batch / "Goal.md").read_text())

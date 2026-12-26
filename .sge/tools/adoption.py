@@ -229,6 +229,9 @@ def _inventory(root):
     files = {n: f for n in sorted(names) if (f := _read(root, n)) is not None}
     if LAUNCHER in files and not files[LAUNCHER].mode & stat.S_IXUSR:
         raise ValueError("模板的 Update.command 缺少执行权限")
+    registry = files.get("Dashboard/Sessions.md")
+    if registry and re.search(rb"(?m)^\s*\|\s*S-\d+", registry.data):
+        raise ValueError("模板含项目登记，请改用干净分发包，保留原看板")
     return files | bundle(root)
 
 
