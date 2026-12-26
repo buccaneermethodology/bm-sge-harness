@@ -141,6 +141,49 @@ class Scope(unittest.TestCase):
         self.begin()
         self.assertEqual(self.cli("finish",*ID)["status"],"done")
 
+    def test_reference_survives_edits(self):
+        from itertools import product
+        from tools.scope import signal
+        for noun, verb, path in product(("流程", "按钮标题", "“说明”"),
+                                        ("改为", "调整为", "换成", "替换为"),
+                                        ("docs/原则.pdf", "规则.docx", "流程.md", "“上传表.xlsx”")):
+            reference = path+"中规定的操作"
+            with self.subTest(noun=noun, verb=verb, path=path):
+                self.assertTrue(signal("将"+noun+verb+reference))
+                self.assertTrue(signal("将"+noun+verb+"“"+reference+"”"))
+                self.assertTrue(signal("按"+reference+"修改"+noun))
+        for field, operation in product(("按钮文字","标签","标题"),("改为","调整为","换成")):
+            change = "将"+field+"由查看附件"+operation+"查看"
+            self.assertFalse(signal(change))
+            self.assertTrue(signal(change+"，另按附件执行"))
+            self.assertTrue(signal(change+"并遵循原件.pdf中的条款"))
+            self.assertTrue(signal(change,"禁止阅读，修改，删除内容"))
+
+    def test_action_separators(self):
+        from tools.scope import signal
+        for sep in ("，",", ","、",";","；","或","和"):
+            self.assertTrue(signal("访客禁止查阅"+sep+"编辑"+sep+"打印资料"))
+            self.assertTrue(signal("浏览者隐藏原文"+sep+"禁用导出"))
+            self.assertTrue(signal("匿名用户隐藏记录"+sep+"不得分享"))
+        for goal in ("隐藏详情", "禁用导出", "访客不能打印", "只读成员不可显示详情"):
+            self.assertFalse(signal(goal))
+
+    def test_default_edit_with_reference(self):
+        self.args=["start","--goal","将校验过程改为规则.pdf中规定的操作",
+                   "--builder","author","--work","implementation"]
+        self.begin()
+        self.assertEqual(self.blocked()["mode"],"unknown")
+        self.assertTrue(self.cli("handoff",*ID)["packet"]["trace_required"])
+
+    def test_default_label_from_registration(self):
+        goal="将按钮标题由查看附件调整为查看"
+        self.cli("register","--goal",goal,"--source","直接委托","--accept","标题为查看",
+                 "--track","BI-001","--deliverable","按钮","--boundary",goal,
+                 "--depends","独立修改","--first","核对旧值")
+        self.args=["start",*ID,"--goal",goal,"--builder","author","--work","implementation"]
+        self.begin()
+        self.assertEqual(self.cli("finish",*ID)["status"],"done")
+
     def test_T01_T02_no_trace_options(self):
         self.begin()
         b=self.blocked()

@@ -58,10 +58,14 @@ COORDINATED = re.compile(
     r"(?:只读|权限|分别|支持|实现)[^。\n]{1,50}(?:、|以及|并且|同时|且不得|和禁止)|"
     r"(?:只读|权限)[^。\n]{0,30}(?:与|和|及|或)|"
     r"(?:confirm|allow|deny|read.only)[^.\n]{0,50}(?: and | or |,)", re.I)
-JOIN = re.compile(r"、|以及|并且|同时|或|与|和|且|也|又|\b(?:and|or|nor)\b",re.I)
+JOIN = re.compile(r"[,;、]|以及|并且|同时|或|与|和|且|也|又|\b(?:and|or|nor)\b", re.I)
+# 并列描述也可以没有情态词，例如两个分别控制可见性和可操作性的动作。
+CONTROL = re.compile(r"隐藏|显示|禁用|启用|开启|关闭|屏蔽|限制|允许|"
+                     r"\b(?:hide|show|disable|enable|block|allow|deny)\b", re.I)
+# 只识别完整的展示操作。引号标出值，不能把周围未解析的指令一起略过。
 DISPLAY = re.compile(
-    r"按钮|标题|标签|文案|文字|字样|提示|错别字|文件名示例|改名|重命名|改为|改成|替换为|"
-    r"\b(?:button|caption|label|rename|title|placeholder|typo)\b", re.I)
+    r"按钮|标题|标签|文案|文字|字样|提示|文件名示例|名称|名|"
+    r"\b(?:button|caption|label|title|placeholder)\b", re.I)
 QUOTED = re.compile(r'''“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|"[^"\n]+"|'[^'\n]+'|`[^`\n]+`''')
 INSTRUCTION = re.compile(
     r"实现|落实|依据|参考|按(?!钮)照?|根据|遵循|对照|参照|执行|详见|核验|"
@@ -71,64 +75,114 @@ NEGATED = re.compile(
     r"(?:没有|无|未提供|不要求)(?:任何)?(?=附件|附图|随附|需求书)|"
     r"\b(?:no|without|(?<!not )ignore|do not (?:use|consult|read))\s+(?:the\s+)?", re.I)
 EXAMPLE = re.compile(
-    r"^\s*(?:示例|举例|例如|example|e\.g\.)\s*:|仅供(?:举例|示例|参考)|(?:仅|只)(?:作|是|为)?(?:举例|示例|例子)|"
+    r"^\s*(?:示例|举例|例如|example|e\.g\.)\s*[:“]|仅供(?:举例|示例|参考)|(?:仅|只)(?:作|是|为)?(?:举例|示例|例子)|"
     r"\b(?:just an example|example only|for illustration only)\b", re.I)
 
 
+# 纯展示的三个构件：被改的界面元素、改动动作和字面值。
+# 这些符号只在下方生成的语法序列中使用，未经识别的片段不能充当构件。
+EDIT = re.compile(
+    r"改为|改成|替换为|换成|更名为|重命名为?|改名为?|修改|调整|变更|修复|修正|显示|改|→|->|"
+    r"\b(?:rename|change|replace|set|fix|display)\b", re.I)
+SURFACE = re.compile(r"错别字|错字|标点|空格|颜色|字体|字号|大小写|文本|二字|\btypo\b",re.I)
+LINK = re.compile(r"请|仅|只|将|把|的|上|中|里|在|从|由|为|:|\s+|\b(?:please|only|the|of|on|from|to|with)\b", re.I)
+PARTS = ((QUOTED,"Q"), (DISPLAY,"N"), (SURFACE,"S"), (EDIT,"V"), (LINK,""))
+BINDING = re.compile(
+    r"(?:中|里|内|所)(?:描述|规定|列|写|提|要求)|规定|要求|规则|约束|第\s*\d+\s*页|"
+    r"\b(?:requirements?|rules?|described|specified|instructions?)\b", re.I)
+CLAUSE = re.compile(r"[,;。!?\n·]|\.(?=\s|$)")
+
+
+# 无引号时须同时具有明示的界面字段、旧值边界、替换关系和新值。
+RENAME = re.compile(
+    r"(?:请|只|仅|将|把)*(?:按钮|标题|标签|文案|提示)(?:名称|标题|文字|文本|名)?"
+    r"(?:从|由|改名:)\s*(?P<old>[^\W\d_]+?)\s*"
+    r"(?:→|->|改为|改成|换成|(?:调整|变更|替换|更名)为)\s*(?P<new>[^\W\d_]+)")
+
+
+def display_only(part):
+    """完整匹配文字替换或界面展示修订。任一多余的指令或引用均留给正式判定。"""
+    if SOURCE.search(part) and (INSTRUCTION.search(part) or BINDING.search(part)):
+        return False
+    tokens = []
+    values = []
+    pos = 0
+    while pos < len(part):
+        for pattern, kind in PARTS:
+            token = pattern.match(part,pos)
+            if token:
+                if kind:
+                    tokens.append(kind)
+                if kind == "Q":
+                    values.append(token.group()[1:-1])
+                pos = token.end()
+                break
+        else:
+            rename = RENAME.fullmatch(part.strip())
+            return bool(rename and not multiple(part) and not SOURCE.search(rename["new"]))
+    shape = "".join(tokens)
+    if not values:
+        return False
+    # 两个带引号的字面值直接替换。目标如果像多项义务，不推定为展示。
+    if shape in ("QVQ","VQQ"):
+        return not multiple(values[-1])
+    return ("N" in shape and ("S" in shape or "V" in shape)
+            and len(values) <= 2 and shape.count("V") <= 2)
+
+
 def references(part):
-    """否定或举例只影响附近的引用，不跨越后续指令。"""
-    for match in SOURCE.finditer(part):
+    """排除仅明确否定或举例的来源。多个来源逐个判断。"""
+    for number, match in enumerate(SOURCE.finditer(part)):
         before = part[:match.start()]
         if (match.group().lower() in {".md",".csv",".txt"} and not INSTRUCTION.search(part)
-                and (match.end() != len(part.rstrip()) or re.search(r"保存|写入|输出到|导出为|save to", part, re.I))):
+                and not BINDING.search(part) and re.search(
+                    r"保存|写入|输出到|导出为|save to|错字|错别字|标点|空格",part,re.I)):
             continue
         negative = NEGATED.search(part)
-        if negative and negative.end() <= match.start() and not INSTRUCTION.search(before[negative.end():]) and not re.search(
-                r"(?:以外|之外|中的要求仍)",part[match.end():]):
+        if (negative and negative.end() <= match.start()
+                and (number == 0 or not re.search(r"但|仍|并|另|\bbut\b", before[negative.end():], re.I))
+                and not INSTRUCTION.search(before[negative.end():])
+                and not re.search(r"以外|之外|中的要求仍",part[match.end():])):
             continue
-        if EXAMPLE.search(part) and not INSTRUCTION.search(EXAMPLE.sub("", part)):
+        if (EXAMPLE.search(part) and not INSTRUCTION.search(EXAMPLE.sub("",part))
+                and not re.search(r"另|但是|仍须|仍要|\bbut\b", part, re.I)):
             continue
         return True
     return False
 
 
-def literal(match):
-    """仅消去明确作为显示值的引号内容，保留变更上下文和其他来源。"""
-    text = match.string
-    prior = re.split(r"[,;。!?\n]",text[:match.start()])[-1]
-    after = re.split(r"[,;。!?\n]",text[match.end():])[0]
-    if re.match(r"\s*(?:中|里|内|所|的要求|的规定|的规则)",after) and not re.match(
-            r"\s*(?:中|里|内)的?(?:错别字|错字|标点|空格|字体|字号)", after):
-        return match.group()
-    if DISPLAY.search(prior+after) and not INSTRUCTION.search(QUOTED.sub("",prior)):
-        return " "
-    return match.group()
-
-
 def multiple(text):
     if COORDINATED.search(text):
         return True
+    controls = CONTROL.finditer(text)
+    if next(controls, None) and next(controls, None):
+        return True
     markers = MODAL.finditer(text)
     first = next(markers, None)
-    return first is not None and (next(markers, None) is not None
-                                  or bool(JOIN.search(text[first.end():].split("。")[0])))
+    if not first:
+        return False
+    # 复合约束也可由动作加限制组成，不能把单个“禁止显示”拆成两项。
+    if CONTROL.search(text[:first.start()]) and JOIN.search(text[:first.start()]):
+        return True
+    if next(markers, None):
+        return True
+    # 同一操作限制可以支配多项。分隔符前后都应有内容。
+    return len([item for item in JOIN.split(text[first.end():].split("。")[0]) if item.strip()]) > 1
 
 
 def signal(*texts):
-    """按字段核对，保留用户原字节。提示不替代宿主对原件与授权的核验。"""
+    """按字段核对，保留用户原字节。只消去完整的展示操作，不能屏蔽同句其他指令。"""
     for raw in texts:
-        if raw:
-            text = unicodedata.normalize("NFKC", html.unescape(raw)).replace("\u200b","")
-            if DISPLAY.search(text):
-                text = QUOTED.sub(literal,text)
-            if multiple(text):
+        if not raw:
+            continue
+        text = unicodedata.normalize("NFKC", html.unescape(raw)).replace("\u200b","")
+        if display_only(text.rstrip(".。! ")):
+            continue
+        if multiple(text):
+            return True
+        for part in CLAUSE.split(text):
+            if references(part) and not display_only(part):
                 return True
-            for part in re.split(r"[,;。!?\n]|\.(?=\s|$)",text):
-                if DISPLAY.search(part) and not INSTRUCTION.search(part) and re.search(
-                        r"(?:从|把|将|为|:).{0,40}(?:改成|改为|换成|更名为|→|->)",part):
-                    continue
-                if references(part):
-                    return True
     return False
 
 
@@ -212,7 +266,7 @@ def checked_scope(doc, rec, parents):
     return bindings
 
 
-def intake(root, rec, parents, original=None):
+def intake(root, rec, parents, *original):
     ledger, _ = host(root, rec["id"])
     if os.getenv("SGE_SCOPE_LEDGER"):
         require(ledger,"scope_request_missing: "+rec["id"])
@@ -225,13 +279,13 @@ def intake(root, rec, parents, original=None):
             return doc
     packet = (rec["plan"].get("predecessor") or {}).get("packet", {})
     strict = ledger or packet.get("trace_required") or signal(rec["goal"], rec["plan"]["source"],
-                            original, *rec["plan"]["criteria"])
+                            *original, *rec["plan"]["criteria"])
     return dict(task_id=rec["id"], inline=not strict, revision=0, previous=None,
                 origin=request(rec), mode="unknown" if strict else "full", owner=rec["builder"])
 
 
-def initialize(root, rec, parents, original=None):
-    doc = intake(root,rec,parents,original)
+def initialize(root, rec, parents, *original):
+    doc = intake(root,rec,parents,*original)
     rec.update(scope_version=2,scope_root=pin(doc),intent=doc)
     rec["plan"]["version"] = 2
 

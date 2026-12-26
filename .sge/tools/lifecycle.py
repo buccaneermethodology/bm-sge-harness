@@ -251,7 +251,10 @@ def start(project, skills, source, args, route):
     if args.controls:
         rec["controls"] = controls.freeze(project,rec)
     items = journal.scope(rec)
-    scope.initialize(project,rec,items,(info.get("source","")+" "+info["row"][7]) if args.id else args.boundary)
+    # 分别核对登记来源和范围，不让一句展示文字或否定语作用到其他字段。
+    original = ([info.get("source"), *info["row"][7].removeprefix("范围 ").split(" · 依赖 ",1)]
+                if args.id else [args.boundary])
+    scope.initialize(project, rec, items, *original)
     scope.stamp(project,rec)
     if not args.id:
         info = board.reserve(project,skills,source,lines,rows,tracks,args)
