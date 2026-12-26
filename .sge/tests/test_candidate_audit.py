@@ -1,5 +1,6 @@
-"""隔离克隆，不提交、不联网。"""
+"""在临时仓库创建两次提交并独立克隆，不依赖宿主历史或网络。"""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,12 +15,25 @@ class Audit(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve() / "first"
+        # 浅检出和解压包不保证有父提交。两个接收目录要来自同一段真实历史。
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.source = Path(tmp.name).resolve() / "source"
+        self.source.mkdir()
+        self.root = self.source
+        self.git("init", "-q", "--template=")
+        for text in ("初稿", "定稿"):
+            (self.source / "README.md").write_text(text, encoding="utf-8")
+            self.git("add", "--", "README.md")
+            self.git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+                     "commit", "-qm", text)
+        self.root = self.source.parent / "first"
         self.clone(self.root)
         self.base = self.git("rev-parse", "HEAD^")
         (self.root / "new").write_text("第一版")
         self.req = {"R1": ["new"], "R2": ["README.md"]}
         self.snapshot = audit.capture(self.root, self.base, self.req)
+        self.assertEqual(self.snapshot["committed"], ["README.md"])
         self.ctx = {"version": 1, "candidate": self.snapshot, "requirements": self.req,
                     "receiver": "reader", "builder": "writer", "reviewer": "reader",
                     "goal": "验证新版本", "entry": "new", "expected": {"R1": "第一版", "R2": "文档"},
@@ -29,11 +43,12 @@ class Audit(unittest.TestCase):
 
     def clone(self, dest):
         subprocess.run(["git", "clone", "-q", "--local", "--no-hardlinks",
-                        str(Path(__file__).resolve().parents[2]), str(dest)], check=True,
+                        str(self.source), str(dest)], check=True, env=self.env,
                        capture_output=True)
 
     def git(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.root), *args]).decode().strip()
+        return subprocess.check_output(["git", "-C", str(self.root), *args],
+                                       env=self.env).decode().strip()
 
     def result(self):
         return audit.evaluate(self.ctx, root=self.root)
@@ -42,6 +57,7 @@ class Audit(unittest.TestCase):
         self.assertEqual(self.result()["status"], "pass")
         self.root = self.root.parent / "second"
         self.clone(self.root)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.snapshot["head"])
         self.assertEqual(self.result()["status"], "fail")
         (self.root / "new").write_text("第一版")
         self.assertEqual(self.result()["status"], "fail")
