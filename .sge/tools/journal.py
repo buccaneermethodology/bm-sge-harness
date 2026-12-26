@@ -84,6 +84,13 @@ def scope(record):
             and (plan["level"] != "remote" or record["route"]["external"]), "incorrect_risk_level")
     items = {f"R{i}": item(v, plan["source"], record["builder"], plan["level"], plan["counterexample"], external=record["route"]["external"])
              for i, v in enumerate(plan["criteria"], 1)}
+    if record.get("origin_kind") == "manual":
+        for key, group in (("M", "checks"), ("F", "failures")):
+            for i, required in enumerate(record[group],1):
+                fact = item(required["expected"], required["source"], record["builder"],
+                            "local", plan["counterexample"])
+                fact.update(entry=required["entry"], input=required["input"], parent=required["parent"])
+                items[key+str(i)] = fact
     parent = plan["predecessor"]
     if parent:
         packet = parent["packet"]
@@ -163,6 +170,13 @@ def apply(dest, record, items, event, root=None):
         require(key in items and items[key]["status"] not in ("replaced", "deferred"),
                 "inactive_requirement: " + key)
         target = items[key]
+        if record.get("origin_kind") == "manual":
+            require(Path(event["evidence"]).parts[0] not in ("original","accession.json"), "manual_external_evidence_required")
+            if "entry" in target:
+                require((target["entry"],target["input"]) == (event["entry"],event["input"]),
+                        "manual_case_mismatch")
+                if key.startswith("F") and event["outcome"] == "passed":
+                    require(filled(event["before"]), "reproduction_or_control_required: "+key)
         require(event["outcome"] in ("passed", "failed", "blocked")
                 and filled(event["entry"], event["input"], event["observed"],
                            target["counterexample"] or event["counterexample"]),

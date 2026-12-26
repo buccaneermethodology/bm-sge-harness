@@ -219,6 +219,11 @@ def main(args):
             with board.locked(project):
                 return manual.recover(project,args)
     require(not safe(project,manual.TX).exists(), "manual_recovery_required")
+    reading = cmd in ("check","overview","resume","gate") or getattr(args,"preview",False)
+    if reading:
+        require(not safe(project,"Dashboard/.session-lock").exists(), "registry_busy")
+        table = safe(project,"Dashboard/Sessions.md")
+        table_bytes = table.read_bytes()
     if cmd in ("register","start","stage","cancel","continue","record","observe","amend","note","finish") and not getattr(args,"preview",False):
         with board.locked(project):
             require(not safe(project,manual.TX).exists(), "manual_recovery_required")
@@ -227,6 +232,9 @@ def main(args):
             result = dispatch(args, project, config, mode)
     else:
         result = dispatch(args, project, config, mode)
+    if reading:
+        require(table.read_bytes() == table_bytes and not safe(project,"Dashboard/.session-lock").exists()
+                and not safe(project,manual.TX).exists(), "registry_changed")
     if cmd in ("budget","receive","audit","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
@@ -383,5 +391,6 @@ if __name__ == "__main__":
         AttributeError,
         subprocess.SubprocessError,
     ) as exc:
-        print(json.dumps({"status": "blocked", "error": str(exc)}, ensure_ascii=False))
+        print(json.dumps({"status": "blocked", "error": str(exc), "global_verified":False,
+                          "may_publish":False}, ensure_ascii=False))
         sys.exit(1)

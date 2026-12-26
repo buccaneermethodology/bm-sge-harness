@@ -1,7 +1,6 @@
 """人工在办只追加接续原件。原始开工时间和旧改动归属不能由本次操作推定。"""
 import os
 import re
-import shutil
 from . import board, changes, journal, routing, orchestration
 from .common import digest, encoded, load, require, safe, write
 from .verification import pin, ledger, independent, inventory, epoch
@@ -27,14 +26,20 @@ def sources(root, sid, row, actor, host):
         require(len(prior) == 8 and prior[:3] == row[:3] and prior[4:6] == row[4:6]
                 and prior[3] in ("todo", "doing") and journal.filled(item["source"])
                 and re.fullmatch("[a-f0-9]{64}", item["sha256"]), "manual_history_mismatch")
-    require(len({item["source"] for item in versions}) > 1, "manual_handoff_missing")
+    require(len({item["source"] for item in versions}) > 1
+            and len({item["sha256"] for item in versions}) > 1, "manual_handoff_missing")
     for name, value in doc["references"].items():
         path = safe(root, name)
         require(name.startswith(changes.BATCH) and str(path.relative_to(root)) == name
                 and path.is_file() and path.stat().st_nlink == 1 and digest(path.read_bytes()) == value,
                 "manual_reference_drift: "+name)
-    require(doc["references"] and all(v["sha256"] in doc["references"].values() for v in versions),
+    require(doc["references"] and all(doc["references"].get(v["source"]) == v["sha256"] for v in versions),
             "manual_references_missing")
+    require(type(doc.get("checks")) is list and type(doc.get("failures")) is list, "manual_obligations_missing")
+    for obligation in doc["checks"] + doc["failures"]:
+        require(obligation["parent"] in doc["criteria"]
+                and journal.filled(obligation["expected"],obligation["entry"],obligation["input"])
+                and obligation["source"] in doc["references"], "manual_obligation_mismatch")
     dest = board.batch(root, sid)
     require(inventory(dest, ("manual",)) == doc["files"], "manual_original_drift")
     return doc
@@ -44,6 +49,7 @@ def preview(root, sid, lines, rows, actor):
     require(sid in rows and re.fullmatch(r"[\w.@+-]+", actor or ""), "manual_actor_required")
     line, row = rows[sid]
     dest = board.batch(root, sid)
+    require(not (root/"Dashboard/.manual-transaction").exists(), "manual_recovery_required")
     require(row[3] == "doing" and not (dest/"manual").exists()
             and not (dest/"start.json").exists(), "manual_open_required")
     board.manual(dest, row)
@@ -56,7 +62,7 @@ def preview(root, sid, lines, rows, actor):
                 original=doc["versions"][0], versions=doc["versions"], current=row.copy(),
                 row_bytes=(root/changes.SESSION).read_bytes().splitlines(keepends=True)[line].hex(),
                 table=digest((root/changes.SESSION).read_bytes()), baseline=baseline,
-                proposed=dict(criteria=doc["criteria"], subject=doc["subject"], historical_start=None,
+                proposed=dict(criteria=doc["criteria"], checks=doc["checks"], failures=doc["failures"], subject=doc["subject"], historical_start=None,
                               historical_actor=None, prior_unclaimed=baseline["existing"]))
 
 
@@ -75,6 +81,11 @@ def read(root, sid, row):
     old = rec["preview"]
     host = ledger(root)
     doc = sources(root, sid, old["current"], old["actor"], host)
+    require(set(rec["route"]["work"]) == {"research"} and rec["plan"].get("case_tracking") is True
+            and rec["plan"]["counterexample"] == doc["counterexample"] and rec["plan"]["level"] == "local"
+            and rec["checks"] == doc["checks"] and rec["failures"] == doc["failures"]
+            and rec["plan"]["source"] == doc["origin"] and rec["plan"]["predecessor"] is None
+            and rec["protocol"] == "proportional" and rec["contract"] is None, "manual_contract_drift")
     require(rec["id"] == sid == old["id"] and rec["builder"] == old["actor"]
             and rec["origin_kind"] == "manual" and rec["historical_start"] is None
             and file.read_bytes() == encoded(rec) and rec["baseline"] == old["baseline"]
@@ -94,6 +105,7 @@ def read(root, sid, row):
 def current(root, rec, transaction=False):
     host = ledger(root)
     require(rec["preview"]["epoch"] == epoch(root, host), "manual_review_stale")
+    changes.check_index(root)
     actual = changes.baseline(root)
     if transaction:
         actual["existing"].pop(TX+"/intent.json", None)
@@ -140,7 +152,7 @@ def begin(root, source, shared, identities, args):
     rec = dict(id=sid, track=data["current"][1], goal=doc["goal"], accept="\n".join(doc["criteria"]),
                builder=actor, scope=[], contract=None, protocol="proportional", route=route,
                baseline=data["baseline"], rules=lifecycle.rule_hash(source), plan=plan,
-               origin_kind="manual", preview=data, historical_start=None, continued_at=board.now(), approval=proof)
+               origin_kind="manual", checks=doc["checks"], failures=doc["failures"], preview=data, historical_start=None, continued_at=board.now(), approval=proof)
     dest = board.batch(root,sid)
     state = journal.read(dest, rec)
     pages = journal.pages(rec, state)
@@ -198,10 +210,13 @@ def publish(root, lines, rows, rec, state, files, done=False):
         require(before is None or name in journal.PAGES, "manual_destination_exists")
         ops.append([prefix+name, before, value.hex()])
     ops.append([changes.SESSION, original.hex(), b"".join(raw).hex()])
-    current(root, rec)
+    host = current(root, rec)
+    require(rec["approval"] == approval(host, pin(rec["preview"]), rec["builder"]), "approval_changed")
+    sources(root,sid,rec["preview"]["current"],rec["builder"],host)
     tx = safe(root, TX)
     tx.mkdir()
-    intent = dict(task=sid, ops=ops, epoch=rec["preview"]["epoch"])
+    intent = dict(task=sid, ops=ops, epoch=rec["preview"]["epoch"], source=pin(host["manual"][sid]),
+                  approval=rec["approval"], preview=pin(rec["preview"]), actor=rec["builder"])
     _put(tx/"intent.json", encoded(intent).hex())
     _sync(tx.parent)
     for name, before, after in ops:
@@ -213,8 +228,11 @@ def publish(root, lines, rows, rec, state, files, done=False):
     folder, stored = read(root, sid, row)
     lifecycle.verify_pages(folder, stored, row)
     current(root, stored, transaction=True)
+    require(host == ledger(root), "manual_authorization_changed")
     _put(tx/"committed", pin(intent).encode().hex())
-    shutil.rmtree(tx)
+    for name in ("intent.json","committed"):
+        (tx/name).unlink()
+    tx.rmdir()
     _sync(tx.parent)
 
 
@@ -227,10 +245,15 @@ def recover(root, args):
     require(args.id == sid and re.fullmatch(r"S-[0-9]{3,}", sid)
             and args.recover == token and host.get("recover", {}).get(token) == args.actor
             and journal.filled(args.actor) and intent["epoch"] == epoch(root, host), "recovery_not_authorized")
+    require(intent["source"] == pin(host["manual"][sid]) and
+            intent["approval"] == approval(host,intent["preview"],intent["actor"]),
+            "manual_recovery_source_changed")
     ops = intent["ops"]
     prefix = changes.BATCH+"Goal-"+sid+"/manual/"
+    require(ops and ops[-1][0] == changes.SESSION and len({n for n,_,_ in ops}) == len(ops),
+            "manual_recovery_invalid")
     for name, before, after in ops:
-        require((name == changes.SESSION or name.startswith(prefix)) and
+        require(str(safe(root,name).relative_to(root)) == name and (name == changes.SESSION or name.startswith(prefix)) and
                 _bytes(safe(root,name)) in (before,after), "manual_recovery_conflict")
     committed = safe(tx,"committed")
     if committed.exists():

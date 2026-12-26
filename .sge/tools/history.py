@@ -32,6 +32,16 @@ def host_data(root):
     return ledger(root) if os.getenv("SGE_COMPAT_LEDGER") else {}
 
 
+def missing(host, rows):
+    # 包含从未提交的任务。不能因当前主表和目录同时消失而缩小核验范围。
+    expected = set(host.get("manual", {})) | set(host.get("history", {})) | set(host.get("current", {}))
+    gaps = {}
+    for sid in sorted(expected):
+        if sid not in rows or (sid in host.get("history", {}) and rows[sid][1][3] != "done"):
+            gaps[sid] = "missing_historical_task: " + sid
+    return gaps
+
+
 def check_install(root, host):
     if not host.get("install"):
         return {}
@@ -43,6 +53,10 @@ def check_install(root, host):
             and doc["verified"] is True and doc["operation"] in ("upgrade","rollback")
             and all(doc[k].strip() for k in ("before_tool","after_tool","transaction","evidence","before_version")),
             "unverified_installation")
+    head = safe(root,".sge-adoption/HEAD")
+    if head.exists():
+        require(head.read_text() == doc["transaction"], "installation_transaction_mismatch")
+
     def version(key):
         return tuple(map(int,doc[key].split(".")))
     old, new = version("before_version"), version("after_version")
@@ -60,6 +74,7 @@ def origin(root, host, sid, row, record, candidate):
     archive = host.get("history",{}).get(sid)
     require(archive, "rules_changed: missing_trusted_history: "+sid)
     independent(archive, [record["builder"]])
+    require(archive["index"] == record["baseline"]["index"],"history_index_mismatch")
     require(archive["repo"] == host["repo"] and archive["rules"] == record["rules"]
             and archive["snapshot"] == snapshot(root,sid,row)
             and archive["candidate"] == candidate and archive["verified"] is True
@@ -69,8 +84,19 @@ def origin(root, host, sid, row, record, candidate):
     require(archive["rules"] == pin(archive["configuration"])
             and set(archive["configuration"]) == {"project.json","skills.lock.json","routing.json"},
             "unknown_historical_rules: "+sid)
-    if host.get("install") and archive["version"] == host["install"]["before_version"]:
-        require(archive["tool"] == host["install"]["before_tool"], "historical_tool_mismatch")
+    if record["rules"] != pin({name:changes.identity(root, ".sge/"+name).split(":")[-1]
+                               for name in archive["configuration"]}):
+        require(host.get("install"), "missing_upgrade_receipt")
+    if host.get("install"):
+        install = host["install"]
+        require(archive["version"] == install["before_version"]
+                and archive["tool"] == install["before_tool"], "historical_tool_mismatch")
+        for name, original in archive["configuration"].items():
+            path = ".sge/" + name
+            after = changes.identity(root, path)
+            if after != "f:" + original:
+                require(install["changes"].get(path) == ["f:" + original, after],
+                        "unrecorded_config_transition: " + path)
     return archive
 
 
@@ -86,7 +112,7 @@ def review_current(root, host, sid, record, archive, candidate):
     return opinion
 
 
-def successor(root, host, sid, path, value, rows):
+def successor(root, host, sid, path, value, rows, builder):
     """只接受能回到旧值、已完成并有独立回执的明确后继。"""
     from . import lifecycle
     edge = host.get("successors",{}).get(sid,{}).get(path)
@@ -97,7 +123,7 @@ def successor(root, host, sid, path, value, rows):
     row = rows[other][1]
     folder, record = lifecycle.record_for(root,other,row)
     require(row[3] == "done" and "plan" in record, "incomplete_successor")
-    independent(edge,[record["builder"]])
+    independent(edge,[builder,record["builder"]])
     _, final = lifecycle.verify_pages(folder,record,row)
     require(path in final["candidate"] and final["candidate"][path] == edge["after"]
             and pin(final) == edge["completion"],"successor_mismatch")
@@ -128,7 +154,7 @@ def verify(root, source, skills, config, rows, sid, host, upgrades, state, final
         if path in upgrades and upgrades[path][0] == value:
             successors.append(path)
         elif path not in observed or observed[path] != value or changes.identity(root,path) != value:
-            successor(root,host,sid,path,value,rows)
+            successor(root,host,sid,path,value,rows,record["builder"])
             successors.append(path)
         else:
             owned.append(path)
@@ -137,17 +163,17 @@ def verify(root, source, skills, config, rows, sid, host, upgrades, state, final
                 successors=successors, owned=owned, may_publish=False)
 
 
-def unrelated(host, sid, other, paths, epoch_id):
+def unrelated(host, sid, other, paths, epoch_id, remote, participants):
     proof = host.get("isolation",{}).get(sid,{}).get(other)
     if not proof:
         return False
-    independent(proof, proof["participants"])
+    independent(proof, [*proof["participants"], *participants])
     return (proof["epoch"] == epoch_id and proof["task"] == sid and proof["other"] == other
             and proof["complete"] is True and proof["shared_base_verified"] is True
             and proof["candidate"] == pin(paths) and proof["evidence"].strip()
-            and set(paths) <= set(proof["local"])
-            and not set(proof["local"]).intersection(proof["remote"])
-            and not set(proof["local_dependencies"]).intersection(proof["remote_dependencies"]))
+            and set(paths) <= set(proof["local"]) and set(remote) <= set(proof["remote"])
+            and not (set(proof["local"]) | set(proof["local_dependencies"])).intersection(
+                set(proof["remote"]) | set(proof["remote_dependencies"])))
 
 
 def local(root, source, skills, config, sid, rows, delta):
@@ -155,6 +181,8 @@ def local(root, source, skills, config, sid, rows, delta):
     from . import lifecycle
     host = host_data(root)
     upgrades = check_install(root,host)
+    absent = missing(host, rows)
+    require(not absent, "missing_historical_task: " + ", ".join(absent))
     gaps = {}
     for other, (_,row) in rows.items():
         if other == sid or row[3] != "done":
@@ -162,14 +190,42 @@ def local(root, source, skills, config, sid, rows, delta):
         dest, rec = lifecycle.record_for(root,other,row)
         if "plan" not in rec:
             continue
-        if (rec["rules"] == lifecycle.rule_hash(source) and other not in host.get("history",{})
-                and ("policy" not in rec or rec["policy"] == policy(root))):
+        older = load(safe(dest,"completion.json"))["candidate"]
+        shared = set(older).intersection(delta)
+        if shared:
+            require(host, "successor_authorization_required: "+other)
+            for path in shared:
+                edge = host.get("successors",{}).get(other,{}).get(path)
+                require(edge and edge["owner"] == sid and edge["before"] == older[path]
+                        and edge["after"] == delta[path] and edge["after"] != edge["before"]
+                        and edge["epoch"] == epoch(root,host) and edge["evidence"].strip(),
+                        "successor_authorization_required: "+path)
+                new_record = lifecycle.record_for(root,sid,rows[sid][1])[1]
+                independent(edge,[new_record["builder"],rec["builder"]])
+                start = new_record["baseline"]
+                if path in start["existing"]:
+                    prior = start["existing"][path]
+                else:
+                    from .successor import tree
+                    prior = tree(root,start["head"]).get(path)
+                require(prior == older[path],"missing_prior_snapshot: "+path)
+            state, final = lifecycle.verify_pages(dest,rec,row)
+            if (rec["rules"] != lifecycle.rule_hash(source) or other in host.get("history",{})
+                    or ("policy" in rec and rec["policy"] != policy(root))):
+                arc = origin(root,host,other,row,rec,older)
+                review_current(root,host,other,rec,arc,older)
+            journal.validate_targets(root,dest,rec,state,historical=True)
+            lifecycle.limits(root,config,rec,older,final["kb"],state)
+            lifecycle.validate_contract(root,skills,rec)
+            require(all(changes.identity(root,p) == value or p in shared for p,value in older.items()),
+                    "other_candidate_drift")
             continue
         try:
             state, final = lifecycle.verify_pages(dest,rec,row)
             verify(root,source,skills,config,rows,other,host,upgrades,state,final,rec,row,dest)
         except (ValueError, OSError, KeyError, TypeError, IndexError) as exc:
-            require(host and unrelated(host,sid,other,delta,epoch(root,host))
+            participants = [rec["builder"], lifecycle.record_for(root,sid,rows[sid][1])[1]["builder"]]
+            require(host and unrelated(host,sid,other,delta,epoch(root,host),older,participants)
                     and not set(delta).intersection(load(safe(dest,"completion.json"))["candidate"]),
                     "related_history_unresolved: "+other+" "+str(exc))
             gaps[other] = str(exc)

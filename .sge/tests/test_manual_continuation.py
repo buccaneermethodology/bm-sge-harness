@@ -35,7 +35,7 @@ class Manual(unittest.TestCase):
         first[3] = "todo"
         doc = dict(independent=True, actor="peer", origin="原保管人", goal=self.row[2], repo="sample",
                    task="S-001", references=refs, files=v.inventory(self.folder1),
-                   criteria=[self.row[5]],handoff="交接单",subject="清单第七版", counterexample="遗漏末项",
+                   criteria=[self.row[5]],checks=[],failures=[],handoff="交接单",subject="清单第七版", counterexample="遗漏末项",
                    versions=[dict(row=r,source=k,sha256=refs[k]) for r,k in zip((first,self.row),refs)])
         self.host = dict(version=1, tree=v.tree_id(self.root), repo="sample", generation="first",
                          anchor=self.run_cmd("git","rev-parse","HEAD").decode().strip(),manual={"S-001":doc})
@@ -149,3 +149,160 @@ runpy.run_path('.sge/sge.py',run_name='__main__')
         self.cli(*MANUAL,"--recover",token)
         self.assertEqual(before,v.inventory(self.root/"Dashboard",(".recovered-"+token,)))
         self.assertEqual(self.cli("resume",*SID)["state"],"doing")
+
+    def test_A2_binding_and_link(self):
+        raw = self.table.read_text()
+        for changed in (raw.replace("BI-001","BI-002"),raw.replace("核对清单","偷换目标"),
+                        raw.replace("数量与内容符合"," "),raw.replace("Goal-S-001/","../")):
+            with self.subTest(value=changed):
+                self.table.write_text(changed)
+                self.cli(*MANUAL,"--preview",fail="blocked")
+        self.table.write_text(raw)
+        link = self.folder1/"foreign"
+        link.symlink_to(self.path)
+        self.cli(*MANUAL,"--preview",fail="blocked")
+        link.unlink()
+        self.host["manual"]["S-001"]["references"]["../outside"]=digest(b"outside")
+        self.save()
+        self.cli(*MANUAL,"--preview",fail="unsafe_path")
+
+    def test_A3_adjacent(self):
+        raw = self.table.read_text()
+        self.table.write_text(raw.replace("| doing |","| todo |"))
+        self.cli(*MANUAL,"--preview",fail="manual_open_required")
+        self.cli("cancel",*SID,"--reason","撤回","--source","原委托")
+        self.cli(*MANUAL,"--preview",fail="manual_open_required")
+        self.assertEqual(self.cli("resume",*SID)["state"],"cancelled")
+        self.cli("start",*self.scope)
+        self.cli("continue","--id","S-002","--manual","--preview","--actor","worker",fail="manual_open_required")
+        self.assertEqual(self.cli("resume","--id","S-002")["state"],"doing")
+
+    def test_A5_unresolved_or_wrong_release(self):
+        self.cli(*self.approve())
+        self.ev = self.folder1/"manual/test.log"
+        self.ev.write_text("首轮失败，缺少最后一项")
+        self.cli("record",*SID,"--item","R1","--outcome","failed","--entry","python3 test.py",
+                 "--input","two rows, empty list","--observed","缺一行","--evidence","test.log")
+        self.cli("finish",*SID,fail="unresolved_requirements")
+        (self.ev.parent/"repeat.log").write_text("补入缺项后重新验证")
+        self.cli("record",*SID,"--item","R1","--outcome","passed","--entry","python3 test.py",
+                 "--input","two rows, empty list","--observed","完整","--evidence","repeat.log","--before","缺一行")
+        key=self.cli("resume",*SID)["continuation"]["review_id"]
+        self.host["acceptance"]={key:dict(actor="peer",origin="复验",independent=True,verified=True,
+            subject="另一版",items=["R1"],unresolved=[],evidence="清单")}
+        self.save()
+        self.cli("finish",*SID,fail="manual_acceptance_required")
+        self.host["acceptance"][key]["subject"]="清单第七版"
+        self.host["acceptance"][key]["unresolved"]=["首次缺项"]
+        self.save()
+        self.cli("finish",*SID,fail="manual_acceptance_required")
+        self.assertEqual(self.cli("resume",*SID)["state"],"doing")
+
+    def test_C2_after_authorization_before_finish(self):
+        self.cli(*self.approve())
+        self.ev=self.folder1/"manual/test.log"
+        self.ev.write_text("控制组完整结果")
+        fixture.Lifecycle.capture(self)
+        key=self.cli("resume",*SID)["continuation"]["review_id"]
+        self.host["acceptance"]={key:dict(actor="peer",origin="复验",independent=True,verified=True,
+            subject="清单第七版",items=["R1"],unresolved=[],evidence="清单")}
+        self.save()
+        policy = self.root/".sge/project-rules.json"
+        old = policy.read_bytes()
+        for rule,candidate in ((True,False),(False,True),(True,True)):
+            with self.subTest(rule=rule,candidate=candidate):
+                if rule:
+                    policy.write_bytes(old+b" ")
+                if candidate:
+                    self.src.write_text("新版")
+                self.cli("finish",*SID,fail="manual_")
+                self.cli("gate",*SID,"--phase","acceptance",fail="manual_")
+                if candidate:
+                    self.src.unlink()
+                policy.write_bytes(old)
+        self.host["generation"]="new"
+        self.save()
+        self.cli("finish",*SID,fail="manual_review_stale")
+
+    def test_A5_legacy_failure_is_a_separate_obligation(self):
+        doc=self.host["manual"]["S-001"]
+        doc["failures"]=[dict(parent=doc["criteria"][0],source=next(iter(doc["references"])),
+                              entry="核对",input="十项",expected="最后一项也存在")]
+        self.save()
+        self.assertIn("F1",self.cli(*self.approve())["pending"])
+        self.ev=self.folder1/"manual/test.log"
+        self.ev.write_text("当前十项均已实测")
+        fixture.Lifecycle.capture(self)
+        self.cli("finish",*SID,fail="F1")
+        args=("record",*SID,"--item","F1","--outcome","passed","--entry","核对",
+              "--observed","完整","--evidence","repeat.log")
+        (self.ev.parent/"repeat.log").write_text("逐项比对实测十项")
+        self.cli(*args,"--input","其他",fail="manual_case_mismatch")
+        self.cli(*args,"--input","十项",fail="reproduction_or_control_required")
+        self.cli(*args,"--input","十项","--before","第十项缺失")
+        self.cli("finish",*SID,fail="manual_acceptance_required")
+
+    def test_A2_swapped_sources_and_progress(self):
+        doc=self.host["manual"]["S-001"]
+        first,last=doc["versions"]
+        first["row"][6:]=["首次计划","尚未开始"]
+        self.save()
+        self.cli(*MANUAL,"--preview")
+        first["sha256"],last["sha256"]=last["sha256"],first["sha256"]
+        self.save()
+        self.cli(*MANUAL,"--preview",fail="manual_references_missing")
+
+    def test_A4_index_and_withdrawal(self):
+        self.src.write_text("既有未提交交付")
+        apply=self.approve()
+        self.run_cmd("git","add","app.py")
+        self.cli(*apply,fail="manual_preview_changed")
+        self.run_cmd("git","restore","--staged","app.py")
+        self.host["approvals"]={}
+        self.save()
+        self.cli(*apply,fail="manual_approval_required")
+        self.assertFalse((self.folder1/"manual").exists())
+
+    def test_A5_A6_mandatory_checks_and_archives(self):
+        doc=self.host["manual"]["S-001"]
+        doc["checks"]=[dict(parent=doc["criteria"][0],source=next(iter(doc["references"])),
+                        entry="核验",input=k,expected=k+"一致")
+                       for k in ("集成","提交","远端","版本","附件","测试","独审")]
+        self.save()
+        self.cli(*self.approve())
+        self.ev=self.folder1/"manual/test.log"
+        self.ev.write_text("原条件已逐项核实")
+        fixture.Lifecycle.capture(self)
+        for i,item in enumerate(doc["checks"],1):
+            name="M"+str(i)
+            self.cli("finish",*SID,fail=name)
+            (self.ev.parent/(name+".log")).write_text(item["expected"])
+            self.cli("record",*SID,"--item",name,"--outcome","passed","--entry","核验",
+                     "--input",item["input"],"--observed","符合","--evidence",name+".log")
+        key=self.cli("resume",*SID)["continuation"]["review_id"]
+        review=dict(actor="peer",origin="复验",independent=True,verified=True,
+                    subject=doc["subject"],items=["M"+str(i) for i in range(1,8)]+["R1"],
+                    unresolved=[],evidence="新清单")
+        self.host["acceptance"]={key:review}
+        self.save()
+        self.cli("finish",*SID)
+        self.cli(*MANUAL,"--preview",fail="manual_open_required")
+        for path in (self.page,self.ev.parent/"accession.json",self.ev.parent/"completion.json",
+                     self.ev.parent/"original/row.txt",self.ev.parent/"M7.log"):
+            with self.subTest(path=path.name):
+                data=path.read_bytes()
+                path.write_bytes(data+b" ")
+                self.cli("check",fail="blocked")
+                self.cli("resume",*SID,fail="blocked")
+                self.cli("overview",fail="errors")
+                path.write_bytes(data)
+        self.cli("check")
+
+    def test_A3_orphan_log_and_mismatched_handoff(self):
+        orphan=self.folder1/"events"
+        orphan.mkdir()
+        self.cli(*MANUAL,"--preview",fail="execution_without_start")
+        orphan.rmdir()
+        self.host["manual"]["S-001"]["versions"].pop(0)
+        self.save()
+        self.cli(*MANUAL,"--preview",fail="manual_source_mismatch")

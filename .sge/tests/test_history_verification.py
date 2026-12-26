@@ -38,6 +38,8 @@ class Historical(unittest.TestCase):
         self.arc = dict(**PEER,repo="sample",task="S-001",snapshot=snap,verified=True,base=self.base,
                         index=self.record["baseline"]["index"],tool=v.policy(self.root),version=old["version"],
                         candidate=self.candidate,rules=self.record["rules"],configuration=config)
+        if getattr(self,"manual_case",False):
+            self.make_manual()
         name=".sge/project.json"
         before=changes.identity(self.root,name)
         self.config.write_bytes(encoded(dict(old,version="8.0.0")))
@@ -171,3 +173,139 @@ class Historical(unittest.TestCase):
         result=self.cli("check",fail="missing_trusted_history")
         self.assertEqual(result["verified_tasks"],["S-002"])
         self.assertFalse(result["global_verified"])
+
+    def test_B3_legal_successor(self):
+        self.cli("start",*self.scope)
+        self.src.write_text("new")
+        second = self.ev.parents[1]/"Goal-S-002"
+        (second/"test.log").write_text("逐项复验新版")
+        self.capture("S-002")
+        finish=("finish","--id","S-002")
+        self.cli(*finish,fail="successor_authorization_required")
+        edge=dict(**PEER,owner="S-002",epoch=self.epoch,before=self.candidate["app.py"],
+                  after=changes.identity(self.root,"app.py"))
+        self.host["successors"]={"S-001":{"app.py":edge}}
+        self.save()
+        self.cli(*finish)
+        self.cli("check",fail="blocked")
+        edge["completion"]=v.pin(load(second/"completion.json"))
+        self.save()
+        self.assertEqual(self.cli("check")["ownership"]["app.py"],"S-002")
+        edge["before"]=edge["after"]
+        self.save()
+        self.cli("check",fail="candidate_drift")
+
+    def test_B7_inflight_needs_new_review(self):
+        self.cli("start",*self.scope)
+        (self.root/"new.py").write_text("new")
+        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("验证未继承旧结论")
+        self.config.write_bytes(encoded(dict(load(self.config),version="8.0.1")))
+        self.capture("S-002",fail="installed_tool_mismatch")
+        self.host.pop("install")
+        self.save()
+        self.capture("S-002",fail="current_review_required")
+
+    def test_B6_range_cannot_be_ci(self):
+        self.commit()
+        self.cli("start",*self.scope)
+        self.src.with_name("independent.py").write_text("new")
+        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("独立核验")
+        self.capture("S-002")
+        self.cli("finish","--id","S-002")
+        self.commit()
+        self.host["history"]={}
+        self.save()
+        ref=self.run_cmd("git","rev-parse","HEAD^").decode().strip()
+        paths=changes.paths(self.root,ref)
+        proof=dict(**PEER,participants=["developer"],task="range",other="S-001",epoch=self.epoch,
+            complete=True,shared_base_verified=True,local=sorted(paths),remote=["app.py"],
+            candidate=v.pin({p:changes.identity(self.root,p) for p in paths}),
+            local_dependencies=["new"],remote_dependencies=["old"])
+        self.host["isolation"]={"range":{"S-001":proof}}
+        self.save()
+        result=self.cli("check","--base",ref)
+        self.assertEqual(result["status"],"range_verified")
+        self.assertEqual(result["global_status"],"blocked")
+        self.cli("check","--ci","--base",ref,fail="missing_trusted_history")
+        self.env["CI"]="true"
+        self.cli("check","--base",ref,fail="missing_trusted_history")
+
+    def test_B3_removed_uncommitted_history_is_still_required(self):
+        import shutil
+        self.table.write_text("\n".join(self.table.read_text().splitlines()[:-1])+"\n")
+        shutil.rmtree(self.ev.parent)
+        self.src.unlink()
+        self.cli("check",fail="missing_historical_task")
+        self.cli("overview",fail="missing_historical_task")
+
+    def test_B4_incomplete_installer_and_config(self):
+        install=self.host["install"]
+        name=".sge/project.json"
+        pair=install["changes"].pop(name)
+        self.save()
+        self.cli("check",fail="unrecorded_config_transition")
+        install["changes"][name]=pair
+        self.arc["version"]="0.0.1"
+        self.host["current"]["S-001"]["archive"]=v.pin(self.arc)
+        self.save()
+        self.cli("check",fail="historical_tool_mismatch")
+
+    def test_B5_individual_risks(self):
+        opinion=self.host["current"]["S-001"]
+        for key in ("permissions","risk","acceptance","contracts","dependencies"):
+            with self.subTest(key=key):
+                original=opinion[key]
+                opinion[key]=""
+                self.save()
+                self.cli("check",fail="current_risk_unresolved")
+                self.cli("resume",*ID,fail="current_risk_unresolved")
+                opinion[key]=original
+        self.save()
+        self.cli("check")
+
+    def test_B6_partial_stage_recreated_and_nonancestor(self):
+        self.run_cmd("git","add","app.py")
+        self.src.write_text("OLD")
+        self.cli("check",fail="index_worktree_mismatch")
+        self.src.write_text("old")
+        self.commit()
+        self.run_cmd("git","rm","app.py")
+        self.src.write_text("old")
+        self.cli("check",fail="index_worktree_mismatch")
+        self.run_cmd("git","restore","--staged","app.py")
+        self.cli("check","--ci","--base","HEAD",fail="ci_candidate_cannot_be_its_own_base")
+        tree=self.run_cmd("git","rev-parse","HEAD^{tree}").decode().strip()
+        other=self.run_cmd("git","-c","user.name=Tester","-c","user.email=test@example.invalid",
+                           "commit-tree",tree,"-m","unrelated").decode().strip()
+        self.cli("check","--base",other,fail="blocked")
+        self.cli("check","--base",self.base)
+
+    def test_B3_same_size_ignore_and_wrong_snapshot(self):
+        self.src.write_text("OLD")
+        self.cli("check",fail="candidate_drift")
+        self.src.write_text("old")
+        (self.root/".git/info/exclude").write_text("app.py\n")
+        self.cli("check",fail="candidate_drift")
+        (self.root/".git/info/exclude").write_text("")
+        self.cli("check")
+        self.arc["snapshot"]["files"]["test.log"]="f:"+"0"*64
+        self.save()
+        self.cli("check",fail="history_snapshot_mismatch")
+
+    def test_B7_current_reassessment_is_operation_specific(self):
+        self.cli("start",*self.scope)
+        (self.root/"second.py").write_text("new")
+        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("升级后再次验证")
+        self.config.write_bytes(encoded(dict(load(self.config),version="8.0.1")))
+        self.host.pop("install")
+        self.save()
+        denial=self.capture("S-002",fail="current_review_required")
+        token=denial["error"].split(": ")[-1]
+        self.host["reassessment"]={token:dict(**PEER,task="S-002",operation="record",
+                                               verified=True,missing=[])}
+        self.save()
+        self.capture("S-002")
+        self.cli("finish","--id","S-002",fail="current_review_required")
+        self.host["generation"]="next"
+        self.save()
+        self.capture("S-002",fail="current_review_required")

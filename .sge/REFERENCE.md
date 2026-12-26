@@ -73,3 +73,7 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 在受信项目内运行 `python3 .sge/sge.py successor --base 起点提交 --id 本次高风险核验任务 --distribution 独立目录`。独立目录是当前提交的干净导出或克隆。结果包含完整分发差异和本地保留材料的路径与摘要，仅保存在项目及分发目录以外的受控位置。清单变动时重新复核。没有回执时返回 pending_independent_review 并以非零退出。
 
 独立人员从受信提交和实际项目重新核对，检查 history、sessions、open 与逐项证据。外部 JSON 回执包含 version 为 1、task、base、head、binding、actor、origin、evidence、limitations、verdict 为 verified，distribution 与 local 分别填写排序后的全部变化路径，open 填原清单中的全部开放任务。宿主核实独立性与回执原件后，按既有 SGE_REVIEW_LEDGER 机制登记其原始字节摘要。两份文件均须位于两棵树之外。对同一命令追加 --receipt 和回执绝对路径重核。实施者不能自行出具复核或登记独立性。通过仅证明该版范围已独立核对，旧任务、真实验收、check 与发布授权须分别处理。
+
+## 兼容入口
+
+[人工接续、升级来源及分层结果](COMPATIBILITY.md) 列出 continue --manual 的预览、核准和恢复，仓外材料的字段及有效期，以及 check、--base、--ci 的覆盖边界。自动放行必须使用可信入口和明确的全量判据。

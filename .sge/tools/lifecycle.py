@@ -523,12 +523,17 @@ def active(project, source, skills, config, args, identities):
                               and report["gates"]["admission"] != "待核"
                               and report["gates"]["acceptance"] != "待核"}
         if phase == "acceptance":
+            if continued:
+                manual.close(project, rec, state)
+            history.local(project,source,skills,config,sid,rows,delta)
             verified = [e for e in state["events"] if e["kind"] == "record"]
             require(verified and verified[-1]["candidate"] == digest(encoded(delta)), "candidate_drift")
         require(ready[phase], "review_pending: "+phase)
         return dict(id=sid, phase=phase, assessment=report, may_publish=False)
     if args.command == "resume":
         verdict = {}
+        if continued and not final:
+            manual.current(project,rec)
         if final:
             host = history.host_data(project)
             verdict = history.verify(project,source,skills,config,rows,sid,host,history.check_install(project,host),
@@ -621,12 +626,14 @@ def check(project, source, skills, config, base, ci=False):
     )
     changes.git(project, "merge-base","--is-ancestor",ref,"HEAD")
     host = history.host_data(project)
+    start_policy = history.policy(project)
     upgrades = history.check_install(project,host)
     layers = history.layers(project,ref)
     actual = changes.paths(project, ref)
     inspected = actual.union(*(set(v) for v in layers.values()))
     owners = {name:"trusted_upgrade" for name in upgrades if name in actual}
     decisions, blockers, excluded = {}, {}, {}
+    blockers.update(history.missing(host,rows))
     global_gaps = {}
     included = {}
     head = changes.head(project)
@@ -677,6 +684,8 @@ def check(project, source, skills, config, base, ci=False):
             stage = stages.get(record["plan"]["stage"], {})
             require(stage.get("entry")==record["stage_entry"] and sid in stage["members"],"stage_drift")
         if row[3] != "done":
+            if record.get("origin_kind") == "manual":
+                manual.current(project,record)
             if "plan" in record:
                 verify_pages(dest,record,row)
             if touched or old.get(sid) != "| " + " | ".join(row) + " |":
@@ -709,10 +718,20 @@ def check(project, source, skills, config, base, ci=False):
                 decision["history"] = "unknown"
             else:
                 decision["history"] = "failed"
-            if base and not ci and host and history.unrelated(host,"range",sid,snapshot,history.epoch(project,host)):
-                excluded[sid] = "已核与本区间无关，保留全局缺口"
-            else:
-                blockers[sid] = reason
+            blockers[sid] = reason
+            if (base and not ci and row[3] == "done"
+                    and sid in host.get("isolation",{}).get("range",{})):
+                # 原归属必须可读，且本区间未触及旧登记或证据。
+                prefix = changes.BATCH+"Goal-"+sid+"/"
+                if sid not in old or old[sid] != "| " + " | ".join(row) + " |" or any(
+                        p.startswith(prefix) for p in inspected):
+                    continue
+                folder, prior = record_for(project,sid,row)
+                _, previous = verify_pages(folder,prior,row)
+                if history.unrelated(host,"range",sid,snapshot,history.epoch(project,host),
+                                     previous["candidate"],[prior["builder"]]):
+                    excluded[sid] = "已核与本区间无关，保留全局缺口"
+                    del blockers[sid]
     for sid in pending:
         blockers[sid] = "pending_tasks: "+sid
     for p in sorted(actual):
@@ -727,6 +746,7 @@ def check(project, source, skills, config, base, ci=False):
     for p in layers["intermediate_protected"]:
         if p not in actual and p not in owners:
             blockers[p] = "intermediate_protected_change: "+p
+    require(history.policy(project) == start_policy, "runtime_policy_changed")
     require(head == changes.head(project) and index == digest(changes.git(project,"ls-files","--stage","-z"))
             and actual == changes.paths(project,ref)
             and snapshot == {path:changes.identity(project,path) for path in inspected}
@@ -748,7 +768,7 @@ def check(project, source, skills, config, base, ci=False):
 def overview(project, source, skills, config):
     lines, rows, directions = board.read(project, skills, source)
     tracks = {key:{} for key in directions}
-    errors = {}
+    errors = history.missing(history.host_data(project),rows)
     for sid, (_, row) in rows.items():
         task = dict(id=sid,goal=row[2],status=row[3],next=row[6],notes=row[7],accept=row[5],
                     entry="Dashboard/"+row[4].split("](")[1][:-1],pending=None,decisions=[])
@@ -756,6 +776,10 @@ def overview(project, source, skills, config):
         try:
             dest,rec = record_for(project,sid,row)
             task.update(goal=rec["goal"],machine_started=not rec.get("manual",False))
+            if rec.get("origin_kind") == "manual":
+                task.update(machine_started=False,continued_at=rec["continued_at"],historical_start=None)
+                if row[3] == "doing":
+                    manual.current(project,rec)
             if rec.get("plan"):
                 state,final = verify_pages(dest,rec,row)
                 if final:
