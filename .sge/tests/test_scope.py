@@ -276,3 +276,63 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
         self.cli("recover-scope","--transaction",pin(tx))
         self.assertEqual(before,self.table.read_bytes())
         self.cli("resume",*ID)
+
+    def test_T02_T09_original_over_observer(self):
+        self.args[2]="访客不能查看、导出或变更"
+        self.args=self.args[:self.args.index("--accept")]+self.args[self.args.index("--accept")+2:]
+        self.assertEqual(self.begin()["mode"],"unknown")
+        self.blocked()
+
+    def test_T09_separate_read_and_write(self):
+        self.prepare(("read","export","write"))
+        self.begin()
+        self.cli("note",*ID,"--owner","观察者","--next","原判断允许查看")
+        self.cli("note",*ID,"--owner","观察者","--next","按原文更正，禁止查看文档内容")
+        self.trace(self.observation("read",result="fail"),self.observation("export"),self.observation("write"))
+        self.assertEqual(self.blocked()["blockers"],["read"])
+        text=(self.batch/"Execution.md").read_text()
+        self.assertIn("原判断允许查看",text)
+        self.assertIn("按原文更正",text)
+
+    def test_missing_source_does_not_grant_authority(self):
+        self.prepare()
+        self.begin()
+        self.trace(self.observation("confirm"),self.observation("reject"))
+        for issue in ("conflict","revoked"):
+            self.ledger["status"]=issue
+            self.save()
+            self.blocked()
+        self.ledger.update(status="verified",valid_until=TIME)
+        self.save()
+        self.assertIn("original_expired",self.blocked()["blockers"])
+        del self.env["SGE_SCOPE_LEDGER"]
+        self.blocked()
+
+    def test_T06_updated_source_needs_explicit_carry(self):
+        self.prepare()
+        self.begin()
+        first=self.observation("confirm")
+        self.trace(first,self.observation("reject"))
+        self.assertTrue(self.b["can_finish"])
+        prev=pin(self.doc)
+        self.spec.write_text("确认保持不变，拒绝后需提示")
+        self.doc["sources"][1]=source("file","attachment",self.spec)
+        self.doc["segments"][1]["source_sha"]=self.doc["sources"][1]["sha"]
+        change=self.folder/"change.txt"
+        change.write_text("同意按第二版要求核验")
+        d=source("change","decision",change)
+        self.doc["sources"].append(d)
+        self.doc["source_ids"].append("change")
+        self.doc["segments"].append(segment("change",d,[]))
+        self.doc.update(previous=prev,revision=2,decision=dict(id="D",source_id="change",
+            action="replace",affected_ids=["confirm","reject"],from_revision=1,reason="原文更新",
+            loss="原观察待核",authority_ref="原件",effective_at=TIME))
+        self.save()
+        b=self.cli("trace",*ID,"--sync")["boundary"]
+        self.assertEqual(len(b["blockers"]),2)
+        carry=dict(id="carry",assertion_id="confirm",original_id="confirm",binding=b["bindings"]["confirm"],
+                   previous_binding=first["binding"],who="peer",role="复核者",reason="确认段不变",
+                   diff_ref="第二版逐段比对",candidate_sha=b["candidate_sha"],at=TIME,
+                   evidence_ref="test.log",evidence_sha=first["evidence_sha"])
+        self.trace(carry,kind="carry")
+        self.assertEqual(self.blocked()["blockers"],["reject"])

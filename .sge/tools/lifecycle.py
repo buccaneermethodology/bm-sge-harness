@@ -251,7 +251,7 @@ def start(project, skills, source, args, route):
     if args.controls:
         rec["controls"] = controls.freeze(project,rec)
     items = journal.scope(rec)
-    scope.initialize(project,rec,items,info.get("source") if args.id else None)
+    scope.initialize(project,rec,items,(info.get("source","")+" "+info["row"][7]) if args.id else args.boundary)
     scope.stamp(project,rec)
     if not args.id:
         info = board.reserve(project,skills,source,lines,rows,tracks,args)
@@ -413,6 +413,8 @@ def completion(dest, rec, state, candidate, kb, tree=None):
     require(not report["required_checks_pending"], "required_check_pending")
     if "boundary" in state:
         report["boundary"]=state["boundary"]
+        if state["boundary"]["independent"]=="passed":
+            report["independent_review"]=True
     return dict(result, assessment=report, independent_review=report["independent_review"])
 
 
@@ -521,6 +523,8 @@ def active(project, source, skills, config, args, identities):
             report["additional_clauses"] = orchestration.clauses(
                 dict(route, skills=dynamic, skill_sources=identities), skills)
         report["boundary"]=scope.live(project,dest,rec,state)
+        if report["boundary"].get("independent")=="passed":
+            report["independent_review"]=True
         return report
 
     if args.command == "gate":

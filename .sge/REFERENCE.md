@@ -77,3 +77,5 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 ## 兼容入口
 
 [人工接续、升级来源及分层结果](COMPATIBILITY.md) 列出 continue --manual 的预览、核准和恢复，仓外材料的字段及有效期，以及 check、--base、--ci 的覆盖边界。自动放行必须使用可信入口和明确的全量判据。
+
+[按原题逐项核验、追溯变更和恢复事务](SCOPE.md) · 新计划版本 2，旧记录分项未知。原定本地、业务验收与发布分别核对。

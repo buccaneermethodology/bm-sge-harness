@@ -40,6 +40,7 @@ def publish(root,lines,rows,rec,state,extra,final=None):
     require(all(_bytes(safe(root,n))==a for n,_,a in ops),"scope_readback_failed")
     folder,stored = lifecycle.record_for(root,sid,row)
     lifecycle.verify_pages(folder,stored,row)
+    require(not scope.live(root,dest,rec,state).get("projection_changed"),"scope_changed_during_write")
     require(intent["authority"]==pin(scope.host(root,sid)[0]) and intent["policy"]==scope.policy(root),
             "scope_authorization_changed")
     _put(tx/"committed",pin(intent).encode().hex())

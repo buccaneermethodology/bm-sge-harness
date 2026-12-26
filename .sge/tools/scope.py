@@ -56,8 +56,8 @@ def host(root, sid):
             and Path(__file__).resolve().parents[2] not in path.parents, "external_scope_ledger_required")
     data = load(path)
     require(data["version"] == 2 and data["tree"] == tree_id(root), "scope_wrong_tree")
-    require(sid in data["tasks"], "scope_request_missing: "+sid)
-    return data["tasks"][sid], path.parent
+    # 同一宿主可同时管理旧任务和新任务。已绑定任务丢条目时 context 会明确失效。
+    return data["tasks"].get(sid,{}), path.parent
 
 
 def request(rec):
@@ -128,12 +128,14 @@ def checked_scope(doc, rec, parents):
 
 def intake(root, rec, parents, original=None):
     ledger, _ = host(root, rec["id"])
+    if os.getenv("SGE_SCOPE_LEDGER"):
+        require(ledger,"scope_request_missing: "+rec["id"])
     if ledger:
         require(ledger["request"] == request(rec), "scope_request_mismatch")
         doc = ledger.get("scope")
         if doc:
             checked_scope(doc,rec,parents)
-            require(doc["revision"] == 1 and doc["previous"] is None, "scope_first_revision")
+            require(doc["revision"] == 1 and doc["previous"] is None and not doc.get("decision"), "scope_first_revision")
             return doc
     packet = (rec["plan"].get("predecessor") or {}).get("packet", {})
     strict = ledger or packet.get("trace_required") or signal(rec["goal"], rec["plan"]["source"],
@@ -186,8 +188,14 @@ def revision(old, new, rec, parents):
 
 
 def candidate(root,rec,ledger):
+    artifact = ledger.get("artifact_sha")
+    if artifact is not None:
+        require(SHA.fullmatch(artifact), "invalid_artifact_sha")
+    delta=changes.task_delta(root,rec)
+    for path in ("Dashboard/.scope-transaction/intent.json","Dashboard/.manual-transaction/intent.json"):
+        delta.pop(path,None)
     return dict(repo_id=ledger.get("repo_id",rec["baseline"]["head"]),tree_id=tree_id(root),
-                commit=changes.head(root),diff_sha=pin(changes.task_delta(root,rec)),
+                commit=changes.head(root),diff_sha=pin(delta),
                 artifact_sha=ledger.get("artifact_sha"),install_epoch=changes.identity(root,".sge-adoption/HEAD"),
                 policy_sha=policy(root))
 
@@ -207,6 +215,9 @@ def context(root,rec,doc):
         return result
     if doc.get("decision") and instant(doc["decision"]["effective_at"]) > now:
         result["invalid"].append("decision_not_effective")
+    packet = rec["plan"].get("predecessor")
+    if packet and packet["packet"].get("trace_required") and ledger.get("received") != packet["sha256"]:
+        result["invalid"].append("handoff_not_confirmed")
     if ledger["request"] != request(rec) or ledger.get("scope") != doc:
         result["invalid"].append("original_changed")
     result["authority"] = pin([ledger.get(k) for k in ("request","scope","receipt","status","valid_until")])
@@ -214,7 +225,8 @@ def context(root,rec,doc):
         result["invalid"].append("original_unverified")
     for s in doc["sources"]:
         path = safe(base,s["ref"])
-        require(root not in path.parents, "external_source_required")
+        require(root not in path.parents and Path(__file__).resolve().parents[2] not in path.parents,
+                "external_source_required")
         if not path.is_file() or path.stat().st_nlink != 1 or digest(path.read_bytes()) != s["sha"]:
             result["invalid"].append("source_changed:"+s["id"])
     until = ledger.get("valid_until")
@@ -343,6 +355,7 @@ def evaluate(dest,rec,state,ctx):
                   evidence_index={},bindings={},local_passed=0,decision_history={},
                   review_target=target(doc,sha),source_index=doc.get("sources",[]))
     result["authority_sha"]=ctx["authority"]
+    result["source_status"]=ctx["invalid"] or ["inline" if doc.get("inline") else "verified"]
     result["parent_reports"]={k:v["observed"] for k,v in parents.items() if v.get("observed")}
     result["candidate"]=ctx["candidate"]
     blockers = result["blockers"]
@@ -464,6 +477,9 @@ def evaluate(dest,rec,state,ctx):
             if not rows or set(rows)=={"missing"}:
                 return "unknown"
             return "passed" if set(rows)=={"passed"} else "partial"
+        result["reviews"]=[dict(id=r["id"],kind=r["kind"],verdict=r["verdict"],
+                                  effective=r in valid and r["id"] not in resolved)
+                           for r in reviews]
         result["local_required"]=len(local)
         result["unverified_methods"]=sorted(unverified)
         result.update(local=outcome(local),local_passed=local.count("passed"),business_test=outcome(business),
@@ -476,6 +492,9 @@ def evaluate(dest,rec,state,ctx):
         result["reported_passes"]=sum(v["status"]=="passed" for v in parents.values())
     if not result["active_ids"]:
         blockers.append("no_active_scope")
+    if ctx["invalid"] and doc["revision"]:
+        result["independent"]="unknown"
+        result["business_approval"]="unknown"
     result["can_finish"] = not blockers
     result["next"] = result.get("next_action") or ("补核 "+str(blockers[0]) if blockers else "按原约定核对收尾")
     if blockers and blockers[0] in result["results"]:
@@ -484,6 +503,7 @@ def evaluate(dest,rec,state,ctx):
             result["next"] += " "+row["entry"]
             result["owner"]=row["owner"]
     if state["events"] and state["events"][-1]["kind"] == "note":
+        result["owner"]=state["events"][-1]["owner"]
         result["next"] = state["events"][-1]["next"]
     result["decision_sha"] = pin(result)
     result["evaluated_at"] = ctx["at"]
@@ -512,6 +532,7 @@ def live(root,dest,rec,state):
     b = evaluate(dest,rec,state,ctx)
     if b["decision_sha"] != state["boundary"]["decision_sha"]:
         b["projection_changed"] = True
+        b["next"]="重核当前候选与原件，保留历史，补录有效证据"
         b["can_finish"] = False
         b["blockers"].append("projection_changed")
         b["decision_sha"]=pin({k:v for k,v in b.items() if k not in ("decision_sha","evaluated_at")})

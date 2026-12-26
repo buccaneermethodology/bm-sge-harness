@@ -155,7 +155,7 @@ def begin(root, source, shared, identities, args):
                origin_kind="manual", checks=doc["checks"], failures=doc["failures"], preview=data, historical_start=None, continued_at=board.now(), approval=proof)
     dest = board.batch(root,sid)
     from . import scope
-    if scope.host(root,sid)[0]:
+    if scope.host(root,sid)[0] or scope.signal(doc["goal"], doc["origin"], *doc["criteria"]):
         scope.initialize(root,rec,journal.scope(rec))
         scope.stamp(root,rec)
     state = journal.read(dest, rec)
@@ -236,6 +236,7 @@ def publish(root, lines, rows, rec, state, files, done=False):
     lifecycle.verify_pages(folder, stored, row)
     current(root, stored, transaction=True)
     if "authority" in intent:
+        require(not scope.live(root,folder,rec,state).get("projection_changed"),"scope_changed_during_write")
         require(intent["authority"]==pin(scope.host(root,sid)[0]),"scope_authorization_changed")
     require(host == ledger(root), "manual_authorization_changed")
     _put(tx/"committed", pin(intent).encode().hex())
