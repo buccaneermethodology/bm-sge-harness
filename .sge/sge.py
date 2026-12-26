@@ -79,7 +79,7 @@ def parser():
         if name == "receive":
             op.add_argument("--actor",required=True)
     p.add_argument("--builder", required=True)
-    p.add_argument("--accept", required=True, action="append", help="每个独立验收项重复一次")
+    p.add_argument("--accept", action="append", help="每个独立验收项重复一次")
     p.add_argument("--source", default="首次任务要求")
     p.add_argument("--counterexample")
     p.add_argument("--stage", help="跨任务共享的阶段名称")
@@ -334,6 +334,12 @@ def dispatch(args, project, config, mode):
             note="按任务证据收尾。旧签名仅供 verify-history 按需查验。",
         )
     if cmd in ("route", "start"):
+        if cmd=="start" and not args.accept:
+            if args.id:
+                original=load(safe(board.batch(project,args.id),"registration.json"))
+                args.accept=original["criteria"]
+            else:
+                args.accept=[args.goal]
         result = routing.route(
             project,
             SOURCE,

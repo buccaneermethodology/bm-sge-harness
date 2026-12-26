@@ -176,6 +176,7 @@
   ".sge/tests/test_reader_checks.py",
   ".sge/tests/test_releases.py",
   ".sge/tests/test_review_cards.py",
+  ".sge/tests/test_scope.py",
   ".sge/tests/test_semantic_review.py",
   ".sge/tests/test_signing.py",
   ".sge/tests/test_skills.py",

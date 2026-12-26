@@ -26,6 +26,7 @@ def filled(*values):
 def evidence(dest, name):
     require(filled(name) and Path(name).parts and Path(name).as_posix() == name
             and Path(name).parts[0].casefold() not in {p.casefold() for p in SYSTEM}
+            and not Path(name).parts[0].casefold().startswith(("recovery-",".recovered-"))
             and not name.endswith(".sig"), "execution_evidence_required")
     path = safe(dest, name)
     require(path.is_file() and path.stat().st_nlink == 1, "missing_evidence: " + name)
@@ -57,9 +58,12 @@ def initial(args, route, baseline):
         require(packet["version"] in (1,2) and packet["state"] == "doing" and packet["pending"]
                 and packet["base"] == baseline["head"] and baseline["head"]
                 and not baseline["existing"], "clean_handoff_base_required")
+        if packet["version"] == 1:
+            require(not ({"intent","boundary","trace_required"} & packet.keys()),"handoff_scope_mismatch")
         if packet["version"] == 2:
             require(packet["boundary"]["head"] == packet["head"] and packet["boundary"]["scope_root"]
-                    == digest(encoded(packet["intent"])), "handoff_scope_mismatch")
+                    == digest(encoded(packet["intent"])) and packet["trace_required"] ==
+                    (not packet["intent"].get("inline",False)), "handoff_scope_mismatch")
         require(route["high"] and (not packet["external"] or route["external"]),
                 "handoff_risk_required")
         plan["predecessor"] = dict(packet=packet, sha256=args.handoff_sha256)
@@ -379,7 +383,7 @@ def pointer(record, state, done):
             status += " · 有失败或受阻，查执行页"
     if "boundary" in state:
         b=state["boundary"]
-        status = board.cell(trace_scope.summary(b))+" · "+status+" · 原意 "+b["scope_root"]+" · 判断 "+b["decision_sha"]
+        status = board.cell(trace_scope.summary(b))+" · "+status+" <!-- "+b["scope_root"]+" "+b["decision_sha"]+" -->"
     return status + " <!-- " + state["head"] + " -->"
 
 

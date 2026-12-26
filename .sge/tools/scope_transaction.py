@@ -74,7 +74,11 @@ def recover(root,token):
             if _bytes(path)!=before:
                 require(_bytes(path)==after,"scope_recovery_conflict")
                 _put(path,before)
-    archive=safe(folder,"recovery-"+token)
+    active=(folder/"start.json").is_file() and not (folder/"completion.json").exists()
+    archive=safe(folder if active else root/"Dashboard","recovery-"+token)
     require(not archive.exists(),"scope_recovery_exists")
     tx.rename(archive)
-    return dict(status="recovered",transaction=token,may_publish=False)
+    _sync(archive.parent)
+    _sync(tx.parent)
+    return dict(status="recovered",transaction=token,archive=str(archive.relative_to(root)),
+                archive_pending=not active,may_publish=False)

@@ -269,11 +269,12 @@ def start(project, skills, source, args, route):
     current = orchestration.candidate(project, rec, initial, {})
     assessment = orchestration.snapshot(rec, initial, current, "start",
                                          adapters=controls.adapters(project,rec,current))
+    assessment["boundary"]=initial["boundary"]
     return dict(id=sid, route=route, boundary=initial["boundary"], assessment=assessment, entries=routing.entries(route, skills), requirements=items,
                 batch=str(board.batch(project, sid).relative_to(project)),
                 existing_changes=sorted(rec["baseline"]["existing"]),
                 status="implementation" if assessment.get("can_implement") else "draft",
-                next="按编号 record，满足要求后 finish。对外操作先核对真实授权。", may_publish=False)
+                next=initial["boundary"].get("next_action","按编号 record，满足要求后 finish。对外操作先核对真实授权。"), may_publish=False)
 
 
 def validate_contract(project, skills, rec):
@@ -479,7 +480,7 @@ def active(project, source, skills, config, args, identities):
         return carry(project, source, skills, identities, dest, rec, lines, rows)
     if "plan" not in rec:
         require(args.command == "resume", "legacy_task: continue --id " + sid)
-        return dict(id=sid, state=row[3], goal=rec["goal"], accept=rec["accept"], legacy=True,
+        return dict(id=sid, state=row[3], goal=rec["goal"], accept=rec["accept"], legacy=True, boundary=scope.live(project,dest,rec,{}),
                     next=("continue --id " + sid if row[3] == "doing" else "历史任务，仅按需验签"),
                     previous_next=row[6], batch=str(dest.relative_to(project)),
                     rules_changed=rec["rules"] != rule_hash(source), may_publish=False)

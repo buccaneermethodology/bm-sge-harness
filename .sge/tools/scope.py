@@ -42,7 +42,7 @@ def signal(*texts):
     return bool(re.search(r"附件|附图|随附|见图|需求书|按.{0,8}(?:文档|规格|清单|原图|说明书)|"
                           r"\b(?:attached|attachments?|specification|pdf)\b|\.(?:pdf|docx?|xlsx?)\b|"
                           r"(?:只读|禁止|不得|不能|应当|必须|分别|支持|允许|实现)[^。\n]{1,50}"
-                          r"(?:、|以及|并且|同时|且不得|和禁止)|(?:只读|权限).{0,30}(?:与|和|及|或)|"
+                          r"(?:、|以及|并且|同时|且不得|和禁止|，不可|，不能|，禁止)|(?:只读|权限).{0,30}(?:与|和|及|或)|"
                           r"(?:confirm|allow|deny|read.only).{0,50}(?: and | or |,)", text, re.I))
 
 
@@ -157,10 +157,11 @@ def current_scope(rec, events):
 
 
 def revision(old, new, rec, parents):
-    require(new["previous"] == pin(old) and new["revision"] == old["revision"]+1,
+    require(new["previous"] == (pin(old) if old["revision"] else None) and new["revision"] == old["revision"]+1,
             "scope_revision_conflict")
     after = checked_scope(new,rec,parents)
     if not old["revision"]:
+        require(not new.get("decision"), "unexpected_first_decision")
         return
     before = checked_scope(old,rec,parents)
     change = new["decision"]
@@ -175,6 +176,9 @@ def revision(old, new, rec, parents):
     require(affected and diff <= affected <= set(before)|set(after) and
             (action != "add" or before.keys() <= after.keys()) and
             (action not in ("defer","remove") or before.keys()-after.keys()), "scope_decision_coverage")
+    if action == "add":
+        require(new["mode"]==old["mode"] and all(after[k]==v for k,v in before.items()),
+                "add_cannot_replace")
     if action == "defer":
         fields(change,"successor owner")
     if action in ("restore","revoke"):
@@ -201,6 +205,8 @@ def context(root,rec,doc):
     if not ledger or not doc["revision"]:
         result["invalid"].append("original_unknown")
         return result
+    if doc.get("decision") and instant(doc["decision"]["effective_at"]) > now:
+        result["invalid"].append("decision_not_effective")
     if ledger["request"] != request(rec) or ledger.get("scope") != doc:
         result["invalid"].append("original_changed")
     result["authority"] = pin([ledger.get(k) for k in ("request","scope","receipt","status","valid_until")])
@@ -236,11 +242,10 @@ def target(doc, candidate_sha):
     return pin([pin(doc), candidate_sha])
 
 
-def facts(dest, rec, state, doc, bindings):
+def facts(dest, rec, state):
     """收集所有版本和反例。相同标识不能覆盖已有观察。"""
     from .journal import evidence
     seen, failures, observations, reviews, carries = {}, {}, [], [], {}
-    versions = {}
     retired = set()
     deferred = {}
     decisions = {}
@@ -265,7 +270,10 @@ def facts(dest, rec, state, doc, bindings):
                 elif change["action"] in ("restore","revoke"):
                     deferred.pop(change["supersedes"],None)
                 retired.update(i["id"] for i in observations if i["assertion_id"] in affected)
-                versions.update({k:pin(current) for k in affected})
+                for k in affected:
+                    for old in observations:
+                        if old["assertion_id"] == k:
+                            carries.pop(old["id"],None)
             current = new
             mapping = checked_scope(current,rec,state["items"])
         if event["kind"] != "trace":
@@ -334,6 +342,9 @@ def evaluate(dest,rec,state,ctx):
                   business_approval="unknown",release="not_published",may_publish=False,
                   evidence_index={},bindings={},local_passed=0,decision_history={},
                   review_target=target(doc,sha),source_index=doc.get("sources",[]))
+    result["authority_sha"]=ctx["authority"]
+    result["parent_reports"]={k:v["observed"] for k,v in parents.items() if v.get("observed")}
+    result["candidate"]=ctx["candidate"]
     blockers = result["blockers"]
     blockers.extend(state["pending"])
     if state["events"] and state["events"][-1]["kind"] == "note":
@@ -354,7 +365,7 @@ def evaluate(dest,rec,state,ctx):
         result["local"] = "passed" if not blockers else "partial" if result["local_passed"] else "unknown"
     elif doc["revision"]:
         bindings = checked_scope(doc,rec,parents)
-        obs, reviews, carries, retired, failures, decisions, deferred = facts(dest,rec,state,doc,bindings)
+        obs, reviews, carries, retired, failures, decisions, deferred = facts(dest,rec,state)
         specs = index(doc["requirements"])
         first = next(d for d in [rec["intent"]]+[e["revision"] for e in state["events"] if "revision" in e]
                      if d["revision"])
@@ -453,15 +464,25 @@ def evaluate(dest,rec,state,ctx):
             if not rows or set(rows)=={"missing"}:
                 return "unknown"
             return "passed" if set(rows)=={"passed"} else "partial"
+        result["local_required"]=len(local)
+        result["unverified_methods"]=sorted(unverified)
         result.update(local=outcome(local),local_passed=local.count("passed"),business_test=outcome(business),
                       independent=("passed" if all(required) else "pending") if required else
                                   "not_required" if all(a["independence"]=="none" for a in specs.values()) else "unknown")
         if business and all(accepted(k,"business_approval") for k,a in specs.items() if "business" in a["required_for"]):
             result["business_approval"]="passed"
+    if not doc.get("inline") and not doc["revision"]:
+        result["next_action"]="请执行者查原题、页段与图，按能独立失败的行为核对，取得仓外原件回执后 trace --sync"
+        result["reported_passes"]=sum(v["status"]=="passed" for v in parents.values())
     if not result["active_ids"]:
         blockers.append("no_active_scope")
     result["can_finish"] = not blockers
-    result["next"] = ("补核 "+str(blockers[0]) if blockers else "按原约定核对收尾")
+    result["next"] = result.get("next_action") or ("补核 "+str(blockers[0]) if blockers else "按原约定核对收尾")
+    if blockers and blockers[0] in result["results"]:
+        row=result["results"][blockers[0]]
+        if "entry" in row:
+            result["next"] += " "+row["entry"]
+            result["owner"]=row["owner"]
     if state["events"] and state["events"][-1]["kind"] == "note":
         result["next"] = state["events"][-1]["next"]
     result["decision_sha"] = pin(result)
@@ -492,6 +513,8 @@ def live(root,dest,rec,state):
     if b["decision_sha"] != state["boundary"]["decision_sha"]:
         b["projection_changed"] = True
         b["can_finish"] = False
+        b["blockers"].append("projection_changed")
+        b["decision_sha"]=pin({k:v for k,v in b.items() if k not in ("decision_sha","evaluated_at")})
     return b
 
 
@@ -500,7 +523,9 @@ def summary(b):
     review = {"unknown":"独验未核","pending":"独验待核","not_required":"独验不要求","passed":"独验已核"}
     business = {"passed":"业务实测通过","partial":"业务部分已测","unknown":"业务未验","failed":"业务实测失败"}
     approval = "业务已批准" if b["business_approval"]=="passed" else "业务批准未核"
-    return (f"{mode} · 本地通过 {b['local_passed']} 项 · {business[b['business_test']]} · "
+    local = (f"自报通过 {b['reported_passes']} 个父项，分项未核" if "reported_passes" in b
+             else f"本地通过 {b['local_passed']} 项")
+    return (f"{mode} · {local} · {business[b['business_test']]} · "
             f"{approval} · {review[b['independent']]} · 未发布 · 外发另核 · 责任 {b['owner']}")
 
 
