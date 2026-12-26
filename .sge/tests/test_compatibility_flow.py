@@ -172,3 +172,68 @@ class Upgrades(unittest.TestCase):
         self.assertEqual(before,tx.snapshot(self.app))
         self.assertTrue(self.update()["applied"])
         self.assertEqual(len({first,second,marker.read_bytes()}),3)
+
+
+class RecoveryIntegrity(Recovery):
+    # 复用夹具，避免重复运行父类测试。
+    test_A4_each_persistence_boundary = None
+    test_C2_change_at_preview_and_at_write = None
+
+    def interrupted(self, cleanup=None, args=None):
+        args = args or self.approve()
+        injection = """import pathlib,runpy,sys
+sys.path.insert(0,'.sge')
+from tools import manual_continuation as op
+put=op._put
+unlink=pathlib.Path.unlink
+point=%r
+def cut(path,value):
+    put(path,value)
+    if point is None and path.name=='committed':
+        raise OSError('injected-stop')
+def remove(path,*args,**kwargs):
+    result=unlink(path,*args,**kwargs)
+    if path.parent.name=='.manual-transaction' and path.name==point:
+        raise OSError('injected-stop')
+    return result
+op._put=cut
+pathlib.Path.unlink=remove
+runpy.run_path('.sge/sge.py',run_name='__main__')
+""" % cleanup
+        p = subprocess.run([sys.executable,"-B","-c",injection,*args],cwd=self.root,
+                           env=self.env,capture_output=True)
+        self.assertIn(b"injected-stop",p.stdout)
+        tx = self.root/"Dashboard/.manual-transaction"
+        intent = tx/"intent.json" if cleanup is None else tx.with_suffix(".committed")
+        token = v.pin(json.loads(intent.read_bytes()))
+        self.host.setdefault("recover",{})[token]="worker"
+        self.save()
+        self.cli("resume",*manual.SID,fail="manual_recovery_required")
+        result=self.cli(*manual.MANUAL,"--recover",token)
+        self.cli("resume",*manual.SID)
+        return self.root/result["archive"]
+
+    def test_missing_archive_or_marker_blocks_all(self):
+        archive=self.interrupted()
+        for path in (archive/"committed",archive,archive.parent/"recovery.json"):
+            with self.subTest(path=path.name):
+                hold=self.folder/"hold"
+                path.rename(hold)
+                for cmd in (("resume",*manual.SID),("finish",*manual.SID),("check",),("overview",)):
+                    self.cli(*cmd,fail="manual_recovery_")
+                hold.rename(path)
+                self.cli("resume",*manual.SID)
+        self.ev=archive.parent/"test.log"
+        self.ev.write_text("实际逐项核验完成")
+        manual.fixture.Lifecycle.capture(self)
+        key=self.cli("resume",*manual.SID)["continuation"]["review_id"]
+        self.host["acceptance"]={key:dict(**old.PEER,verified=True,subject="清单第七版",
+                                          items=["R1"],unresolved=[])}
+        self.save()
+        self.cli("finish",*manual.SID)
+        self.cli("check")
+
+    def test_cleanup_interrupted_twice(self):
+        self.interrupted("intent.json")
+        self.interrupted("committed",("note",*manual.SID,"--owner","worker","--next","确认清单"))
+        self.assertEqual(len(list((self.folder1/"manual").glob(".recovered-*"))),2)

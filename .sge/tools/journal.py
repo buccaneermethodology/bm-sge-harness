@@ -172,7 +172,7 @@ def apply(dest, record, items, event, root=None):
         target = items[key]
         if record.get("origin_kind") == "manual":
             require(not Path(event["evidence"]).parts[0].casefold().startswith(".recovered-")
-                    and Path(event["evidence"]).parts[0].casefold() not in ("original","accession.json"),
+                    and Path(event["evidence"]).parts[0].casefold() not in ("original","accession.json","recovery.json"),
                     "manual_external_evidence_required")
             if "entry" in target:
                 require((target["entry"],target["input"]) == (event["entry"],event["input"]),

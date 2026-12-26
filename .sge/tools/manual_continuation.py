@@ -6,6 +6,35 @@ from .common import digest, encoded, load, require, safe, write
 from .verification import pin, ledger, independent, inventory, epoch
 
 TX = "Dashboard/.manual-transaction"
+WITNESS = TX + ".committed"
+INDEX = "recovery.json"
+
+
+def pending(root):
+    return safe(root, TX).exists() or safe(root, WITNESS).exists()
+
+
+def recovery_index(folder, rec):
+    """固定应有目录和原提交状态。不能从现存目录倒推预期集合。"""
+    path = safe(folder, INDEX)
+    require(path.is_file(), "manual_recovery_index_missing")
+    expected = load(path)
+    require(isinstance(expected, dict) and path.read_bytes() == encoded(expected)
+            and set(p.name for p in folder.glob(".recovered-*")) ==
+            {".recovered-" + token for token in expected}, "manual_recovery_archive_drift")
+    for token, committed in expected.items():
+        require(re.fullmatch("[a-f0-9]{64}", token) and type(committed) is bool,
+                "manual_recovery_index_invalid")
+        archive = safe(folder, ".recovered-" + token)
+        intent = load(safe(archive, "intent.json"))
+        files = {"intent.json": "f:" + token}
+        if committed:
+            files["committed"] = "f:" + digest(token.encode())
+        require(intent["task"] == rec["id"] and pin(intent) == token
+                and intent["approval"] == rec["approval"]
+                and intent["preview"] == pin(rec["preview"])
+                and inventory(archive) == files, "manual_recovery_archive_drift")
+    return expected
 
 
 def sources(root, sid, row, actor, host):
@@ -49,7 +78,7 @@ def preview(root, sid, lines, rows, actor):
     require(sid in rows and re.fullmatch(r"[\w.@+-]+", actor or ""), "manual_actor_required")
     line, row = rows[sid]
     dest = board.batch(root, sid)
-    require(not (root/"Dashboard/.manual-transaction").exists(), "manual_recovery_required")
+    require(not pending(root), "manual_recovery_required")
     require(row[3] == "doing" and not (dest/"manual").exists()
             and not (dest/"start.json").exists(), "manual_open_required")
     board.manual(dest, row)
@@ -78,17 +107,7 @@ def read(root, sid, row):
     folder = safe(board.batch(root, sid), "manual")
     file = safe(folder, "accession.json")
     rec = load(file)
-    for archive in folder.glob(".recovered-*"):
-        token = archive.name[len(".recovered-"):]
-        intent = load(safe(archive, "intent.json"))
-        require(not archive.is_symlink() and intent["task"] == sid and pin(intent) == token
-                and intent["approval"] == rec["approval"]
-                and intent["preview"] == pin(rec["preview"])
-                and set(inventory(archive)) <= {"intent.json","committed"},
-                "manual_recovery_archive_drift")
-        marker = safe(archive,"committed")
-        if marker.exists():
-            require(marker.read_text() == token, "manual_recovery_archive_drift")
+    recovery_index(folder, rec)
     old = rec["preview"]
     host = ledger(root)
     doc = sources(root, sid, old["current"], old["actor"], host)
@@ -125,7 +144,9 @@ def current(root, rec, transaction=False):
 
 
 def receipt(root, rec, state):
-    return pin([rec, state["head"], rec["preview"]["proposed"]["subject"], rec["preview"]["epoch"]])
+    index = recovery_index(safe(board.batch(root, rec["id"]), "manual"), rec)
+    return pin([rec, state["head"], rec["preview"]["proposed"]["subject"],
+                rec["preview"]["epoch"], index])
 
 
 def close(root, rec, state, *, historical=False):
@@ -167,7 +188,7 @@ def begin(root, source, shared, identities, args):
     dest = board.batch(root,sid)
     state = journal.read(dest, rec)
     pages = journal.pages(rec, state)
-    pages.update({"accession.json": encoded(rec), "original/row.txt": bytes.fromhex(data["row_bytes"]),
+    pages.update({INDEX: encoded({}), "accession.json": encoded(rec), "original/row.txt": bytes.fromhex(data["row_bytes"]),
                   "original/README.md": (dest/"README.md").read_bytes(), "original/source.json":encoded(doc)})
     require(data == preview(root, sid, lines, rows, actor)
             and proof == approval(ledger(root), token, actor), "manual_preview_changed")
@@ -224,9 +245,10 @@ def publish(root, lines, rows, rec, state, files, done=False):
     host = current(root, rec)
     require(rec["approval"] == approval(host, pin(rec["preview"]), rec["builder"]), "approval_changed")
     sources(root,sid,rec["preview"]["current"],rec["builder"],host)
+    previous = {} if INDEX in files else recovery_index(safe(root, prefix), rec)
     tx = safe(root, TX)
     tx.mkdir()
-    intent = dict(task=sid, ops=ops, epoch=rec["preview"]["epoch"], source=pin(host["manual"][sid]),
+    intent = dict(task=sid, ops=ops, previous=previous, epoch=rec["preview"]["epoch"], source=pin(host["manual"][sid]),
                   approval=rec["approval"], preview=pin(rec["preview"]), actor=rec["builder"])
     _put(tx/"intent.json", encoded(intent).hex())
     _sync(tx.parent)
@@ -241,15 +263,26 @@ def publish(root, lines, rows, rec, state, files, done=False):
     current(root, stored, transaction=True)
     require(host == ledger(root), "manual_authorization_changed")
     _put(tx/"committed", pin(intent).encode().hex())
+    # 清理最后一步之前始终保有完整提交后像。残留见证本身也阻断新操作。
+    witness = safe(root, WITNESS)
+    require(not witness.exists(), "manual_recovery_required")
+    _put(witness, encoded(intent).hex())
     for name in ("intent.json","committed"):
         (tx/name).unlink()
     tx.rmdir()
+    _sync(tx.parent)
+    witness.unlink()
     _sync(tx.parent)
 
 
 def recover(root, args):
     tx = safe(root, TX)
-    intent = load(safe(tx, "intent.json"))
+    witness = safe(root, WITNESS)
+    file = safe(tx, "intent.json")
+    intent = load(witness if witness.exists() else file)
+    require(not tx.exists() or set(p.name for p in tx.iterdir()) <= {"intent.json", "committed"},
+            "manual_recovery_conflict")
+    require(not file.exists() or _bytes(file) == encoded(intent).hex(), "manual_recovery_conflict")
     sid = intent["task"]
     token = pin(intent)
     host = ledger(root)
@@ -263,14 +296,32 @@ def recover(root, args):
     prefix = changes.BATCH+"Goal-"+sid+"/manual/"
     require(ops and ops[-1][0] == changes.SESSION and len({n for n,_,_ in ops}) == len(ops),
             "manual_recovery_invalid")
-    for name, before, after in ops:
-        require(str(safe(root,name).relative_to(root)) == name and (name == changes.SESSION or name.startswith(prefix)) and
-                _bytes(safe(root,name)) in (before,after), "manual_recovery_conflict")
-    committed = safe(tx,"committed")
+    committed = safe(tx, "committed")
     if committed.exists():
-        require(committed.read_text() == token and all(_bytes(safe(root,n)) == a for n,_,a in ops),
-                "manual_commit_drift")
-    else:
+        require(_bytes(committed) == token.encode().hex(), "manual_commit_drift")
+    saved = witness.exists() or committed.exists()
+    prior = intent["previous"]
+    index = safe(root, prefix + INDEX)
+    updated = encoded({**prior, token: saved}).hex()
+    for name, before, after in ops:
+        path = safe(root, name)
+        require(str(path.relative_to(root)) == name and (name == changes.SESSION or name.startswith(prefix)),
+                "manual_recovery_conflict")
+        # 上次恢复若只写完索引，重试仅接受同一授权事务的精确后像。
+        if path == index and saved and _bytes(index) == updated:
+            continue
+        require(_bytes(path) in ((after,) if saved else (before, after)), "manual_recovery_conflict")
+    if witness.exists():
+        require(_bytes(witness) == encoded(intent).hex(), "manual_commit_drift")
+        tx.mkdir(exist_ok=True)
+        if not file.exists():
+            _put(file, encoded(intent).hex())
+        if not committed.exists():
+            _put(committed, token.encode().hex())
+        _sync(tx.parent)
+        witness.unlink()
+        _sync(tx.parent)
+    if not saved:
         for name, before, after in reversed(ops):
             path = safe(root, name)
             if _bytes(path) != before:
@@ -288,6 +339,9 @@ def recover(root, args):
     name = (prefix if active else "Dashboard/") + ".recovered-" + token
     archive = safe(root, name)
     require(not archive.exists(), "recovery_archive_exists")
+    if active:
+        require(_bytes(index) in (encoded(prior).hex(), updated), "manual_recovery_index_drift")
+        _put(index, updated)
     tx.rename(archive)
     _sync(archive.parent)
     _sync(tx.parent)
