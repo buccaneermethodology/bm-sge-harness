@@ -2,6 +2,7 @@
 
 import json
 import re
+from . import orchestration
 from .common import encoded, load, require, script
 
 CORE = "sge-governed-checkpoints"
@@ -77,10 +78,21 @@ def high_risk(goal):
         risk_text(goal), re.I))
 
 
-def route(project, source, skills, work, goal="", high=False, external=False, extra=None, signals=()):
+def route(project, source, skills, work, goal="", high=False, external=False, extra=None, signals=(), criteria=()):
     policy = load(source / ".sge/routing.json")
     table = policy["work"]
-    signals = sorted(set(signals))
+    intent = orchestration.intake(goal)
+    facts = intent["facts"]
+    for criterion in criteria:
+        facts.update({k:True for k,v in orchestration.intake(criterion)["facts"].items() if v})
+    intent["mode"] = orchestration.semantic_review.decision(facts)
+    signals = sorted(set(signals) | {k for k in ("finding", "generated_artifact") if facts[k]})
+    if facts["tracked"] or intent["mode"] != "ordinary":
+        if set(work) <= {"copy", "consult"}:
+            work = ["research"]
+    if facts["knowledge"]:
+        work = [*work, "knowledge"]
+    high = high or intent["mode"] == "joint"
     work = list(work) + [policy["triggers"][s]["work"] for s in signals]
     require(work and all(w in table for w in work), "unknown_work: " + ", ".join(table))
     kinds = {table[w]["risk"] for w in work}
@@ -99,7 +111,7 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
         or extra.get("acceptance_gate_change")
         or (
             "standard" in kinds
-            and high_risk(goal)
+            and high_risk(intent["original"])
         )
     )
     deep = bool(
@@ -129,12 +141,24 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     result = classify(project, skills, facts)
     register = result["route"] == "governed_workflow"
     require(register == deep, "classifier_route_conflict")
-    required = [CORE] + ([BOARD, CONTRACT, KB] if register else [])
+    required = [CORE] + ([BOARD] if register else [])
+    if register and (high or external or set(work) & {"implementation","repair","import_tree","policy","experiment"}):
+        required.append(CONTRACT)
+    if set(work) & {"knowledge","policy","implementation","repair"}:
+        required.append(KB)
+    intent["facts"]["require_acceptance"] |= facts["independent_validation_required"]
+    intent["facts"]["standard"] |= bool(extra.get("acceptance_gate_change"))
+    intent["facts"]["ambiguous"] |= high_risk(intent["original"]) and "standard" in kinds
+    intent["policy_sources"] = ["风险分级默认规则", ".sge/project.json"]
+    intent["conflict"] = any(load(root / ".sge/project.json").get("semantic_review", "risk") not in
+                             ("risk", "candidate") for root in {project, source})
+    intent["enforce"] = True
+    intent["mode"] = orchestration.semantic_review.decision(intent["facts"])
     required.extend(table[k]["skill"] for k in SPECIALISTS if k in work)
     require(set(required) <= skills.keys(), "missing_required_skill")
     return dict(
         work=sorted(set(work)),
-        signals=signals,
+        signals=signals, intake=intent,
         actions={w: table[w]["action"] for w in sorted(set(work))},
         register=register,
         high=high,

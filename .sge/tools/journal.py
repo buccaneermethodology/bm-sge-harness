@@ -1,10 +1,11 @@
 """从开工原件与追加记录重建任务。收尾、展示和检查共用同一回放。"""
 import re
+import os
 import html
 from pathlib import Path
 from urllib.parse import quote
 
-from . import board, inventory, routing, changes
+from . import orchestration, board, inventory, routing, changes
 from .common import digest, encoded, load, require, safe, write
 
 LEVELS = ("local", "snapshot", "index", "commit", "remote")
@@ -120,14 +121,30 @@ def authority(dest, record, items, key):
 def apply(dest, record, items, event, root=None):
     kind = event["kind"]
     require(filled(event["owner"]), "owner_required")
-    if kind == "note":
+    if "intake" in record["route"] and kind in ("amend", "observe"):
+        facts = (orchestration.intake(event["accept"] or "")["facts"] if kind == "amend"
+                 else event["payload"].get("facts", {}))
+        for trigger, name in (("finding", "pdi"), ("generated_artifact", "llm-artifact-evaluator")):
+            if facts.get(trigger):
+                previous_cases = items.get(name,{}).get("unresolved_cases")
+                items[name] = item("补核问题、根因、同例及对照" if trigger == "finding" else "冻结模型原答和独立参照",
+                                   event.get("source") or event["evidence"], event["owner"], "local",
+                                   "选择技能不能证明执行")
+                if previous_cases:
+                    items[name]["unresolved_cases"] = previous_cases
+    if kind == "observe":
+        require("intake" in record["route"], "legacy_observation_unsupported")
+        require(evidence(dest, event["evidence"]) == event["sha256"]
+                and load(safe(dest, event["evidence"])) == event["payload"], "observation_drift")
+        orchestration.observation(event["payload"])
+    elif kind == "note":
         require(filled(event["next"]), "next_required")
     elif kind == "amend":
         key = event["replaces"] or event["defer"]
         require(filled(event["because"], event["source"]) and not
                 (event["replaces"] and event["defer"]), "change_reason_required")
         if key:
-            require(key in items and key not in specialist(record)
+            require(key in items and key not in specialist(record) and key not in routing.SPECIALISTS.values()
                     and items[key]["status"] not in ("replaced", "deferred"),
                     "invalid_scope_change")
             require(event["decision"] and evidence(dest, event["decision"]) == event["sha256"],
@@ -202,16 +219,38 @@ def read(dest, record, *, final=False):
     pending = {k: v for k, v in items.items() if v["status"] not in ("passed", "deferred", "replaced")}
     if final:
         require(not pending, "unresolved_requirements: " + ", ".join(pending))
-        require(any(v["status"] == "passed" for k, v in items.items() if k not in specialist(record)),
+        require(any(v["status"] == "passed" for k, v in items.items() if k not in specialist(record) and k not in routing.SPECIALISTS.values()),
                 "no_verified_requirement")
     return dict(pending=pending, items=items, events=events, head=previous)
 
 
+def trusted_receipt(root, event):
+    # 宿主在候选树外核对参与者、来源和原件，按原件摘要提供独立者身份。
+    path = os.getenv("SGE_REVIEW_LEDGER")
+    if not path or event["payload"]["kind"] in ("facts", "reply"):
+        return False
+    ledger = Path(path)
+    require(ledger.is_absolute() and ledger.resolve() == ledger and root not in ledger.parents,
+            "external_ledger_required")
+    receipt = load(ledger).get(event["sha256"], {})
+    return (receipt.get("independent") is True and receipt.get("actor") == event["payload"]["actor"]
+            and receipt.get("origin") == event["payload"]["origin"])
+
+
 def append(root, dest, record, args, state):
-    fields = dict(note="next", amend="source because replaces defer decision accept counterexample level high external authorization target",
+    fields = dict(observe="evidence", note="next", amend="source because replaces defer decision accept counterexample level high external authorization target",
                   record="item entry input observed outcome evidence before counterexample")
     event = {k: getattr(args, k) for k in fields[args.command].split()}
     event.update(kind=args.command, owner=args.owner or record["builder"], previous=state["head"])
+    if args.command == "observe":
+        event["sha256"] = evidence(dest, args.evidence)
+        payload = load(safe(dest, args.evidence))
+        orchestration.observation(payload)
+        if payload["kind"] != "facts":
+            current = orchestration.candidate(root, record, state, changes.task_delta(root, record))
+            require(payload["candidate"] == current, "review_candidate_mismatch")
+        event["payload"] = payload
+        event["verified"] = trusted_receipt(root, event)
     if args.command == "record":
         event["sha256"] = evidence(dest, args.evidence)
         event["candidate"] = digest(encoded(changes.task_delta(root, record)))
@@ -221,6 +260,13 @@ def append(root, dest, record, args, state):
         if args.replaces or args.defer:
             require(args.decision, "scope_decision_required")
             event["sha256"] = evidence(dest, args.decision)
+            if "intake" in record["route"]:
+                previous = state["items"][args.replaces or args.defer]["expected"]
+                weaker = (("保存" in previous or "重开" in previous) and "预览" in (args.accept or "")
+                          and "重开" not in args.accept)
+                event["scope_change"] = dict(old=previous, new=args.accept, reason=args.because,
+                    loss=args.loss or previous, successor=args.successor, responsible=event["owner"],
+                    approval_required=True, decision=event["decision"], weakening=weaker)
         if args.level == "remote":
             event["external"] = True
         if args.accept and routing.high_risk(args.accept):
@@ -251,8 +297,12 @@ def validate_targets(root, dest, record, state, historical=False):
             inventory.verify(root, path, level, baseline, historical=historical)
 
 
-def packet(record, state):
-    pending = {k: v for k, v in state["pending"].items() if k not in specialist(record)}
+def packet(record, state, report=None):
+    pending = {k: v for k, v in state["pending"].items() if k not in specialist(record) and k not in routing.SPECIALISTS.values()}
+    if not pending and report and not report.get("can_finalize", True):
+        # 仅审查未完成时允许交接。继承原条件，不继承已通过的结论。
+        pending = {k:v for k,v in state["items"].items() if k.startswith(("R","P-"))
+                   and v["status"] == "passed"}
     require(pending, "no_pending_requirements")
     return dict(version=1, id=record["id"], base=record["baseline"]["head"], state="doing",
                 goal=record["goal"], original=digest(encoded(record)), head=state["head"],
@@ -315,10 +365,14 @@ def actions(record, state, final=None):
     for name in specialist(record):
         entry = state["items"][name]
         facts[name] = (entry.get("evidence", "已选，待记录"), OUTCOME[entry["status"]])
+    for name in routing.SPECIALISTS.values():
+        if name in state["items"] and name not in route["skills"]:
+            entry = state["items"][name]
+            facts[name] = (entry.get("evidence", "动态增选，待记录"), OUTCOME[entry["status"]])
     if record["plan"].get("case_tracking"):
         facts[routing.BOARD] = ("scripts/validate_dashboard.py","表结构检查，不证明内容验收或人工阅读")
-    return {key: dict(entry=value[0], result=value[1], source=route["skill_sources"][key]["source"])
-            for key, value in facts.items()}
+    return {key: dict(entry=value[0], result=value[1], source=route["skill_sources"].get(key, {"source":"project"})["source"])
+            for key, value in facts.items() if key in route["skills"] or "intake" not in route or key in state["items"]}
 
 
 def pages(record, state, final=None):
@@ -364,7 +418,9 @@ def pages(record, state, final=None):
     failures = {}
     for n, e in enumerate(events, 1):
         title = f"[第 {n} 条](events/{n:06d}.json) · {clean(e['owner'])} · "
-        if e["kind"] == "note":
+        if e["kind"] == "observe":
+            text = "重判断据 " + link(e["evidence"]) + " · " + clean(e["payload"]["kind"])
+        elif e["kind"] == "note":
             text = "交接 " + clean(e["next"])
         elif e["kind"] == "amend":
             text = ("变更 " + clean(e["source"]) + " · " + clean(e["because"]) + " · "
@@ -398,6 +454,11 @@ def pages(record, state, final=None):
     else:
         end += ["", "当前仍在进行中。下一步 " + clean(handover(record, state)).rstrip("。") + "。"]
     end += ["", "本页不授予对外操作权限。临时索引、本地提交、远端回读分别核对。"]
+    if "intake" in record["route"]:
+        end += ["", "审查状态以当前候选为准，恢复时用 resume 重核工作树和范围。"]
+        if final:
+            for check in final["assessment"]["checks"]:
+                end += ["", clean(check["id"]) + " · " + clean(check["reason"])]
     if expanded:
         intro += ["", "## 当前要求", ""]
         for key, v in items.items():

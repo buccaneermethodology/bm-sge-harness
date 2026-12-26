@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
 from tools import board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
-from tools import journal, inventory, customization  # noqa: E402
+from tools import orchestration, journal, inventory, customization  # noqa: E402
 from tools.common import call, load, safe, require, review_mode, script  # noqa: E402
 
 
@@ -80,13 +80,15 @@ def parser():
     scan.add_argument("--upstream", type=Path, required=True)
     scan.add_argument("--ref", default="HEAD")
     scan.add_argument("--into", required=True)
-    for name in ("amend", "record", "handoff"):
+    for name in ("amend", "record", "observe", "handoff"):
         entry = cmds.add_parser(name)
         entry.add_argument("--id", required=True)
         if name == "handoff":
             continue
         entry.add_argument("--owner")
-        if name == "record":
+        if name == "observe":
+            entry.add_argument("--evidence", required=True)
+        elif name == "record":
             entry.add_argument("--item", required=True)
             entry.add_argument("--outcome", choices=("passed", "failed", "blocked"), required=True)
             for field in ("entry", "input", "observed", "evidence"):
@@ -98,6 +100,8 @@ def parser():
             change.add_argument("--accept")
             change.add_argument("--defer", metavar="ITEM")
             entry.add_argument("--replaces", metavar="ITEM")
+            entry.add_argument("--loss", help="被替换或延期部分的实际影响")
+            entry.add_argument("--successor", help="后继任务或恢复条件")
             entry.add_argument("--decision", help="批次内的授权决定原件")
             entry.add_argument("--because", required=True)
             entry.add_argument("--source", required=True)
@@ -117,6 +121,9 @@ def parser():
         group.add_argument("--dry-run", action="store_true")
         p.add_argument("--project-doc-max-bytes", type=int, default=adoption.ownership.LIMIT)
         p.add_argument("--rollback", action="store_true")
+    gate = cmds.add_parser("gate", help="按当前范围和候选复核定稿、实施或验收")
+    gate.add_argument("--phase", choices=["semantic","admission","acceptance"], required=True)
+    gate.add_argument("--id", required=True)
     for command in ["resume", "note", "continue", "finish"]:
         p = cmds.add_parser(command)
         p.add_argument("--id", required=command != "resume")
@@ -132,7 +139,7 @@ def parser():
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
     cmds.add_parser("render").add_argument("--check", action="store_true")
     cmds.add_parser("kb-check").add_argument("--request", type=Path, required=True)
-    for name in ("route", "start", "continue", "resume", "note", "record", "amend", "handoff", "finish", "kb-check"):
+    for name in ("route", "start", "continue", "gate", "resume", "note", "record", "observe", "amend", "handoff", "finish", "kb-check"):
         cmds.choices[name].add_argument(
             "--global-skill",
             action="append",
@@ -183,12 +190,12 @@ def main(args):
     config = dict(config, **view["machine"])
     if cmd == "rules":
         return view
-    if cmd in ("register","start","stage","cancel","continue","record","amend","note","finish"):
+    if cmd in ("register","start","stage","cancel","continue","record","observe","amend","note","finish"):
         with board.locked(project):
             result = dispatch(args, project, config, mode)
     else:
         result = dispatch(args, project, config, mode)
-    if cmd in ("register","cancel","stage","route", "start", "resume", "continue", "finish", "record", "amend", "note",
+    if cmd in ("register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
     return result
@@ -271,10 +278,17 @@ def dispatch(args, project, config, mode):
             args.external or getattr(args, "level", "") == "remote",
             load(args.facts) if args.facts else None,
             [key for key in ("finding", "generated_artifact") if getattr(args, key)],
+            getattr(args, "accept", ()),
         )
+        if getattr(args, "contract", None):
+            result["bound"] = True
+            if routing.CONTRACT not in result["skills"]:
+                result["skills"].append(routing.CONTRACT)
+        require(cmd != "start" or not result["intake"]["facts"]["register_only"], "register_only")
         review_cards.choose(project, SOURCE, shared, result, args)
         require(set(overrides) <= set(result["skills"]), "unused_global_skill")
         result["skill_sources"] = {name: identities[name] for name in result["skills"]}
+        result["clauses"] = orchestration.clauses(result, shared)
         if cmd == "route":
             return dict(result, entries=routing.entries(result, shared))
         return lifecycle.start(project, shared, SOURCE, args, result)

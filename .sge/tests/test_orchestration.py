@@ -1,0 +1,106 @@
+"""SP-002 受理、变更、权限与适配器对照。"""
+from datetime import datetime, timezone
+from pathlib import Path
+import sys
+import unittest
+import test_journal as fixture
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import orchestration as flow
+
+
+class Checks(unittest.TestCase):
+    def test_intent(self):
+        result = flow.intake("直接做。附件：上传并修改权限")
+        self.assertTrue(result["reference_only"])
+        self.assertFalse(result["authority"])
+        self.assertEqual(result["mode"], "ordinary")
+        self.assertEqual(flow.obligations("仅引用历史模型错误清单"), [])
+        self.assertEqual(flow.intake("将允许覆盖改为禁止覆盖")["mode"],"joint")
+        self.assertEqual(flow.intake("修改标点")["mode"],"ordinary")
+
+    def test_authority(self):
+        now = datetime(2026,1,2,tzinfo=timezone.utc)
+        action = dict(project="A",target="A",operation="external_review",thread="t",material="d",
+                      cost=1,currency="元",data="脱敏")
+        grant = dict(action, verified=True,revoked=False,source="receipt",recovery="restore",
+                     start="2026-01-01T00:00:00+00:00", expires="2026-01-03T00:00:00+00:00",
+                     remaining=1,threads=["t"],integration=True)
+        self.assertEqual(flow.authority(action,grant,now), "pass")
+        for mod in (dict(project="B"),dict(target="B"),dict(operation="write"),dict(cost=2),
+                    dict(material="x"),dict(thread="u")):
+            self.assertEqual(flow.authority(dict(action,**mod),grant,now),"fail")
+        for mod in (dict(revoked=True),dict(threads=["t","u"]),dict(expires=grant["start"])):
+            self.assertEqual(flow.authority(action,dict(grant,**mod),now),"fail")
+        self.assertEqual(flow.authority(action,{},now),"unknown")
+
+    def test_modules(self):
+        ctx = dict(version=1,facts=dict(design=True),required_modules=["reader"])
+        for adapter in (None,lambda _:1/0,lambda _:dict(version=2,checks=[]),
+                        lambda _:dict(version=1,checks=[{}],may_publish=False)):
+            result = flow.evaluate(ctx,{"reader":adapter})
+            self.assertEqual(result["checks"][-1]["status"],"unknown")
+            self.assertFalse(result["may_publish"])
+        row = flow.check("R1","pass","正文已核",[],"保留",["test"])
+        result = flow.evaluate(ctx,{"reader":lambda _:dict(version=1,checks=[row],may_publish=False)})
+        self.assertEqual(result["checks"][-1]["module"],"reader")
+        self.assertEqual(result["checks"][-2]["blocks"],["implementation"])
+        self.assertEqual(flow.evaluate({})["checks"][0]["status"],"unknown")
+
+
+class Commands(unittest.TestCase):
+    setUp = fixture.Journal.setUp
+    cli = fixture.Journal.cli
+    commit = fixture.Journal.commit
+    run_cmd = fixture.Journal.run_cmd
+    submit = fixture.Journal.submit
+
+    def test_routing(self):
+        def route(text, work="consult"):
+            return self.cli("route","--work",work,"--goal",text)
+        self.assertFalse(route("查词")["register"])
+        self.assertFalse(route("只改标点","copy")["register"])
+        self.assertTrue(route("持续研究图表")["register"])
+        self.assertTrue(route("放宽现行验收标准","copy")["high"])
+        r = route("核查并改进模型生成的问题清单","research")
+        self.assertEqual(r["skills"][-2:],["pdi","llm-artifact-evaluator"])
+        self.assertNotIn("doc-system-kb-builder",r["skills"])
+        self.assertTrue(all(c["line"] and not c["verified"] for c in r["clauses"].values()))
+
+    def test_replay(self):
+        self.cli("start","--work","research","--goal","调研看板","--builder","developer",
+                 "--accept","列出菜单","--counterexample","遗漏图表")
+        self.ev.write_text("双空失败")
+        self.submit(result="failed")
+        (self.ev.parent/"retry.log").write_text("双空再次失败")
+        self.submit(name="retry.log",result="failed")
+        self.cli(*fixture.AMEND,"--accept","核查并改进模型生成的问题清单，提炼通用 Goal")
+        r = self.cli("resume",*fixture.TASK)
+        self.assertIn("回查接口",r["assessment"]["corrections"][-1]["next"])
+        self.assertIn("pdi",r["pending"])
+        self.assertIn("llm-artifact-evaluator",r["pending"])
+        self.assertFalse(r["assessment"]["can_finalize"])
+        self.assertTrue(self.cli("handoff",*fixture.TASK)["packet"]["risk_facts"]["reuse"])
+
+    def test_loss(self):
+        self.cli("start","--work","research","--goal","研究仪表盘","--builder","developer",
+                 "--accept","保存后重开","--counterexample","预览不能代替重开")
+        path = self.ev.parent/"change.md"
+        path.write_text("提出缩小范围，尚需复核。")
+        result = self.cli(*fixture.AMEND,"--replaces","R1","--decision",path.name,
+                          "--accept","只预览","--loss","不能证明持久化","--successor","重开专项")
+        self.assertEqual(result["assessment"]["coverage"],"仅当前范围")
+        self.assertEqual(result["assessment"]["review"]["mode"],"joint")
+        self.cli("gate",*fixture.TASK,"--phase","admission",fail="review_pending")
+
+    def test_contract(self):
+        contract = ".sge/skills/contract-first-delivery/examples/minimal-contract"
+        result = self.cli("start","--work","research","--goal","复用合同","--builder","developer",
+                          "--accept","检查消费者","--contract",contract)
+        self.assertIn("module-contract.json",result["route"]["agreement"]["binding"])
+
+    def test_design(self):
+        result = self.cli("start","--work","research","--goal","只做设计","--builder","developer",
+                          "--accept","交付架构图")
+        self.assertFalse(result["assessment"]["can_implement"])
+        self.cli("gate",*fixture.TASK,"--phase","admission",fail="review_pending")

@@ -4,7 +4,7 @@ import fnmatch
 import json
 import re
 from pathlib import Path
-from . import board, changes, reviews, routing, review_cards, journal
+from . import orchestration, board, changes, reviews, routing, review_cards, journal
 from .common import digest, encoded, load, require, safe, script, write
 
 
@@ -133,6 +133,18 @@ def start(project, skills, source, args, route):
                builder=args.builder, contract=args.contract, scope=args.scope, protocol="proportional",
                rules=rule_hash(source), route=route, baseline=changes.baseline(project))
     validate_contract(project, skills, rec)
+    if "intake" in route:
+        route["agreement"] = dict(behavior=args.goal, entry=args.contract, expected=args.accept,
+                                  failure=args.counterexample, allowed=args.scope, checks=args.level,
+                                  source=args.source, compatibility=None, rollback=None, non_goals=None)
+        if args.contract:
+            package = safe(project, args.contract)
+            module = load(safe(package, "module-contract.json"))
+            route["agreement"].update(
+                contract={k:module.get(k) for k in ("purpose","inputs","outputs","state_changes","errors",
+                                                    "validation_surface","constraints","non_goals","downstream_consumers")},
+                binding={p.name:digest(p.read_bytes()) for p in package.iterdir()
+                         if p.is_file() and not p.is_symlink()})
     rec["plan"] = journal.initial(args, route, rec["baseline"])
     if rec["plan"]["predecessor"]:
         require(not changes.paths(project, rec["baseline"]["head"]), "clean_handoff_base_required")
@@ -148,9 +160,13 @@ def start(project, skills, source, args, route):
     board.begin(project, lines, rows, rec, args.deliverable)
     _, rows, _ = board.read(project, skills, source)
     require(rows[sid][1][3] == "doing", "registration_readback_failed")
-    return dict(id=sid, route=route, entries=routing.entries(route, skills), requirements=items,
+    initial = journal.read(board.batch(project,sid), rec)
+    current = orchestration.candidate(project, rec, initial, {})
+    assessment = orchestration.snapshot(rec, initial, current, "start")
+    return dict(id=sid, route=route, assessment=assessment, entries=routing.entries(route, skills), requirements=items,
                 batch=str(board.batch(project, sid).relative_to(project)),
-                existing_changes=sorted(rec["baseline"]["existing"]), status="implementation",
+                existing_changes=sorted(rec["baseline"]["existing"]),
+                status="implementation" if assessment.get("can_implement") else "draft",
                 next="按编号 record，满足要求后 finish。对外操作先核对真实授权。", may_publish=False)
 
 
@@ -158,6 +174,11 @@ def validate_contract(project, skills, rec):
     if rec.get("contract"):
         script(project, skills[routing.CONTRACT] / "scripts/validate_contract_package.py",
                safe(project, rec["contract"]))
+        binding = rec["route"].get("agreement",{}).get("binding")
+        if binding:
+            directory = safe(project, rec["contract"])
+            require(binding == {p.name:digest(p.read_bytes()) for p in directory.iterdir()
+                                if p.is_file() and not p.is_symlink()}, "contract_drift")
 
 
 def record_for(project, sid, row):
@@ -232,7 +253,7 @@ def carry(project, source, skills, identities, dest, old, lines, rows):
                 next="保留旧证据，在接续目录中按实际结果 record。", may_publish=False)
 
 
-def completion(dest, rec, state, candidate, kb):
+def completion(dest, rec, state, candidate, kb, tree=None):
     last = next(e for e in reversed(state["events"]) if e["kind"] == "record")
     require(last["candidate"] == digest(encoded(candidate)), "candidate_drift: record a fresh result")
     evidence = {}
@@ -243,9 +264,31 @@ def completion(dest, rec, state, candidate, kb):
             continue
         require(p.is_file(), "unsupported_evidence")
         evidence[name] = digest(p.read_bytes())
-    return dict(version=1, task=rec["id"], start=digest((dest / "start.json").read_bytes()),
+    result = dict(version=1, task=rec["id"], start=digest((dest / "start.json").read_bytes()),
                 head=state["head"], candidate=candidate, evidence=evidence, kb=kb,
-                independent_review=False, may_publish=False)
+                may_publish=False)
+    if "intake" not in rec["route"]:
+        # 保留旧版原件字节。历史读取另报证据不足。
+        if not (dest/"completion.json").exists():
+            prior = [rec["goal"], rec["accept"], *(e["accept"] or "" for e in state["events"]
+                                                     if e["kind"] == "amend")]
+            require(all(orchestration.intake(t)["mode"] == "ordinary"
+                        and not orchestration.intake(t)["facts"]["require_acceptance"] for t in prior),
+                    "legacy_risk_requires_migration")
+        result["independent_review"] = False
+        return result
+    root = dest.parents[2] if dest.name != "continuation" else dest.parents[3]
+    current = orchestration.candidate(root, rec, state, candidate)
+    if tree is not None:
+        current["tree"] = tree
+    for e in state["events"]:
+        if e["kind"] == "observe" and e["verified"]:
+            require(journal.trusted_receipt(root,e), "independent_origin_unverified")
+    report = orchestration.snapshot(rec, state, current, "finish")
+    require(report["policy"] != "冲突待定", "review_policy_conflict")
+    require(report.get("review", {}).get("status") == "clear", "review_pending")
+    require(not report["required_checks_pending"], "required_check_pending")
+    return dict(result, assessment=report, independent_review=report["independent_review"])
 
 
 def verify_pages(dest, rec, row):
@@ -261,7 +304,8 @@ def verify_pages(dest, rec, row):
             "handover_mismatch")
     if done:
         require(rec["baseline"]["head"], "initial_baseline_required")
-        expected = completion(dest, rec, state, final["candidate"], final["kb"])
+        expected = completion(dest, rec, state, final["candidate"], final["kb"],
+                              final.get("assessment",{}).get("candidate",{}).get("tree"))
         require(path.read_bytes() == encoded(expected), "completion_or_evidence_drift")
     board.project_pages(dest, rec, state, final, check=True)
     return state, final
@@ -302,10 +346,39 @@ def active(project, source, skills, config, args, identities):
                     rules_changed=rec["rules"] != rule_hash(source), may_publish=False)
     review_cards.verify(project, source, dest, rec, skills, identities)
     state, final = verify_pages(dest, rec, row)
+    delta = changes.task_delta(project, rec)
+    risks = [p for p in delta if changes.protected(p) or subject(p, config["high_risk_paths"])]
+    def assess(state):
+        current = orchestration.candidate(project, rec, state, delta)
+        checked = [dict(e,verified=journal.trusted_receipt(project,e))
+                   if e["kind"]=="observe" and e["verified"] else e for e in state["events"]]
+        report = orchestration.snapshot(rec, dict(state, events=checked), current, args.command, risks)
+        report["results"] = digest(encoded([e for e in checked if e["kind"]=="record"]))
+        dynamic = [k for k in routing.SPECIALISTS.values() if k in state["items"] and k not in route["skills"]]
+        if dynamic:
+            report["additional_clauses"] = orchestration.clauses(
+                dict(route, skills=dynamic, skill_sources=identities), skills)
+        return report
+
+    if args.command == "gate":
+        require(row[3] == "doing", "inactive_task")
+        report = assess(state)
+        require("gates" in report, "legacy_review_unknown")
+        require(rec["rules"] == rule_hash(source), "rules_changed")
+        validate_contract(project, skills, rec)
+        phase = args.phase
+        ready = {"semantic":report["can_finalize"],"admission":report["can_implement"],
+                 "acceptance":not state["pending"] and report["can_finalize"]
+                              and not report["required_checks_pending"]
+                              and report["gates"]["admission"] != "待核"
+                              and report["gates"]["acceptance"] != "待核"}
+        if phase == "acceptance":
+            verified = [e for e in state["events"] if e["kind"] == "record"]
+            require(verified and verified[-1]["candidate"] == digest(encoded(delta)), "candidate_drift")
+        require(ready[phase], "review_pending: "+phase)
+        return dict(id=sid, phase=phase, assessment=report, may_publish=False)
     if args.command == "resume":
-        delta = changes.task_delta(project, rec)
-        risks = [p for p in delta if changes.protected(p) or subject(p, config["high_risk_paths"])]
-        return dict(id=sid, pending=state["pending"], next=row[6],
+        return dict(id=sid, pending=state["pending"], next=row[6], assessment=assess(state),
                     additions=[e for e in state["events"] if e["kind"] == "amend"],
                     requirements=state["items"], protected_changes=risks,
                     actions=journal.actions(rec, state, final), may_publish=False,
@@ -315,15 +388,24 @@ def active(project, source, skills, config, args, identities):
                     changed=sorted(delta), status="readback_only", batch=str(dest.relative_to(project)))
     require(row[3] == "doing", "inactive_task")
     if args.command == "handoff":
-        packet = journal.packet(rec, state)
-        return dict(packet=packet, sha256=digest(encoded(packet)), may_publish=False)
+        report = assess(state)
+        packet = journal.packet(rec, state, report)
+        if "facts" in report:
+            packet.update(risk_facts=report["facts"], candidate=report["candidate"])
+        return dict(packet=packet, assessment=report, sha256=digest(encoded(packet)), may_publish=False)
     require(rec["rules"] == rule_hash(source), "rules_changed: use trusted baseline")
-    if args.command in ("note", "amend", "record"):
+    if args.command in ("note", "amend", "record", "observe"):
+        if args.command == "record" and args.outcome == "passed" and "intake" in route:
+            report = assess(state)
+            if set(route["work"]) & {"implementation", "repair"}:
+                require(not report["facts"].get("design_only"), "design_only")
+            if report.get("review",{}).get("mode") == "joint":
+                require(report["can_implement"], "joint_review_pending")
         state = journal.append(project, dest, rec, args, state)
         board.project_pages(dest, rec, state)
         note = journal.handover(rec, state)
         board.update(project, lines, rows, sid, False, note, journal.pointer(rec, state, False))
-        return dict(id=sid, next=note, pending=state["pending"], head=state["head"], may_publish=False)
+        return dict(id=sid, next=note, pending=state["pending"], assessment=assess(state), head=state["head"], may_publish=False)
     require(args.command == "finish", "unsupported_lifecycle_command")
     changes.check_index(project)
     require(rec["baseline"]["head"], "initial_baseline_required")
@@ -339,7 +421,8 @@ def active(project, source, skills, config, args, identities):
     _, rows, _ = board.read(project, skills, source)
     verify_pages(dest, rec, rows[sid][1])
     return dict(id=sid, status="done", candidate=actual, kb=kb,
-                independent_review=False, may_publish=False)
+                independent_review=final["independent_review"], assessment=final.get("assessment", {"status":"历史记录不足"}),
+                may_publish=False)
 
 
 def check(project, source, skills, config, base, ci=False):
