@@ -67,3 +67,9 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 常规任务不默认前审。跨仓复用的通用成果定稿前须独立语义审查，改变已生效约定的高风险任务须联合前审，分别核实原意与实施准入，交付后另验。明确冲突只暂停受影响的放行，保留原件和可继续工作。无需签署。默认采用风险分级。项目明确配置冲突时核对来源，勿覆盖已有项目决定。保留策略的升级路径须另对照旧文字。用 `observe --id S-001 --evidence 事实.json` 追加带来源的事实。用 `gate --id S-001 --phase semantic` 核对定稿条件，实施与验收分别用 admission、acceptance。历史证据不足不补造。
 
 仅显式抽取任务在 route 或 start 加 `--domain extract`。维护者先核实项目范围及阶段，在仓库外的受信目录 SGE_CONTROL_ROOT 提供 extraction.json，例如 `{"version":1,"goal":"提取字段","stages":["提取","核对"],"exclusions":["发布"]}`。目标须与 --goal 相同，阶段和排除项不能交叉。恢复和收尾重核首次合同，变动后暂停该任务。其他任务不读这份合同。阶段映射不代表任何批准。结构评估正反例见 [安装说明](INSTALL.md)。
+
+## 后继版本的独立复核
+
+在受信项目内运行 `python3 .sge/sge.py successor --base 起点提交 --id 本次高风险核验任务 --distribution 独立目录`。独立目录是当前提交的干净导出或克隆。结果包含完整分发差异和本地保留材料的路径与摘要，仅保存在项目及分发目录以外的受控位置。清单变动时重新复核。没有回执时返回 pending_independent_review 并以非零退出。
+
+独立人员从受信提交和实际项目重新核对，检查 history、sessions、open 与逐项证据。外部 JSON 回执包含 version 为 1、task、base、head、binding、actor、origin、evidence、limitations、verdict 为 verified，distribution 与 local 分别填写排序后的全部变化路径，open 填原清单中的全部开放任务。宿主核实独立性与回执原件后，按既有 SGE_REVIEW_LEDGER 机制登记其原始字节摘要。两份文件均须位于两棵树之外。对同一命令追加 --receipt 和回执绝对路径重核。实施者不能自行出具复核或登记独立性。通过仅证明该版范围已独立核对，旧任务、真实验收、check 与发布授权须分别处理。

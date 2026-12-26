@@ -142,6 +142,11 @@ def parser():
     history = cmds.add_parser("verify-history", help="仅查验旧任务签名")
     history.add_argument("--id", required=True)
     history.add_argument("--phase", choices=["start", "pre", "feedback", "final"], default="final")
+    c = cmds.add_parser("successor", help="比较历史、现态与分发，独立复核不代替任务检查")
+    c.add_argument("--base", required=True)
+    c.add_argument("--id", required=True)
+    c.add_argument("--distribution", type=Path, required=True)
+    c.add_argument("--receipt", type=Path)
     c = cmds.add_parser("check")
     c.add_argument("--ci", action="store_true", help="require explicit trusted base")
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
@@ -234,6 +239,9 @@ def dispatch(args, project, config, mode):
         from tools import portability
         portability.verify(SOURCE, "install")
         return dict(files=portability.example(), may_publish=False)
+    if cmd == "successor":
+        from tools import successor
+        return successor.inspect(project, SOURCE, shared, args)
     if cmd == "verify-history":
         from tools.reviews import verify_history
         return verify_history(project, board.batch(project, args.id), args.id, args.phase)
@@ -334,7 +342,7 @@ if __name__ == "__main__":
     try:
         result = main(parser().parse_args())
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        sys.exit(1 if result.get("conflicts") else 0)
+        sys.exit(1 if result.get("conflicts") or result.get("status")=="pending_independent_review" else 0)
     except (
         ValueError,
         OSError,
