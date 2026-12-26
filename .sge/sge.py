@@ -26,6 +26,7 @@ def parser():
         help="inspect another checkout using this trusted toolset",
     )
     cmds = app.add_subparsers(dest="command", required=True)
+    cmds.add_parser("evaluation-example", help="输出结构评估正反例，不写入项目")
     cmds.add_parser("customize", help="从标准输入读取直接用户要求，追加项目差异")
     cmds.add_parser("rules", help="显示当前规则及来源").add_argument("--work", nargs="+")
     for command in ["setup", "doctor"]:
@@ -39,6 +40,7 @@ def parser():
         p = cmds.add_parser(command)
         p.add_argument("--review-target", choices=review_cards.TARGETS, action="append", default=[])
         p.add_argument("--heuristics", choices=("required", "optional"), default="optional")
+        p.add_argument("--domain", choices=("extract",), help="按仓库外合同映射抽取阶段")
         p.add_argument("--finding", action="store_true", help="需核查反馈并改进")
         p.add_argument("--generated-artifact", action="store_true", help="需评价模型产物")
         p.add_argument("--work", nargs="+", required=True)
@@ -227,6 +229,10 @@ def dispatch(args, project, config, mode):
             "global_override_requires_local_task",
         )
     shared, identities = skills.select(SOURCE, shared, overrides)
+    if cmd == "evaluation-example":
+        from tools import portability
+        portability.verify(SOURCE, "install")
+        return dict(files=portability.example(), may_publish=False)
     if cmd == "verify-history":
         from tools.reviews import verify_history
         return verify_history(project, board.batch(project, args.id), args.id, args.phase)
@@ -291,6 +297,10 @@ def dispatch(args, project, config, mode):
             [key for key in ("finding", "generated_artifact") if getattr(args, key)],
             getattr(args, "accept", ()),
         )
+        if args.domain:
+            from tools import portability
+            require(result["register"], "tracked_extraction_required")
+            result["extraction"] = portability.extraction(project, args.goal)
         if getattr(args, "contract", None):
             result["bound"] = True
             if routing.CONTRACT not in result["skills"]:

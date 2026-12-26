@@ -81,3 +81,11 @@ python3 .sge/sge.py resume --id S-001 --global-skill dashboard-governance
 先保全本地改动。从独立、干净的新版本模板根目录预览 `python3 .sge/sge.py upgrade --target ../product --dry-run`。尚无接入基线的模板 Git 仓，可先从对应版本的干净模板用 `adopt` 核对并建立基线，再从新版升级。
 
 把项目的 `.sge/skills/`、锁文件、来源声明、许可和对应工具放在一起审查。冲突先处理。确认预览无误后，将所选命令的 `--dry-run` 换成 `--apply`。回到产品根目录运行离线自检和实际任务预览。需要撤销最近一次接入或升级时，从独立模板运行 `python3 .sge/sge.py adopt --target ../product --rollback` 预览，核对本地备份和后续改动后才加 `--apply`。详见[接入与回滚](ADOPTION.md)。
+
+## 核验安装目标
+
+从受信发布记录取得目标清单文件 `.sge/template-sha256.json` 的 SHA-256，可用环境变量 `SGE_TEMPLATE_SHA256` 独立指定。没有外部摘要时只能证明与随包清单一致。先在独立干净模板运行升级。工具、技能和看板原件逐项验完才写入。已接入项目按接入历史验证工具，用户看板和指令段外仍归项目。升级回执区分技能来源变化和工具变化。相同版本号不代表工具相同。旧包仅证明实际恢复的内容。
+
+运行 `python3 .sge/sge.py doctor --offline`，按返回的 portability.capabilities 从各技能目录查入口。治理分类查 task_classifier.py，看板查 validate_dashboard.py，合同校验查 validate_contract_package.py 和 examples/minimal-contract，知识增量查 check_kb_delta.py，交付复盘查 pdi 的 SKILL.md，结构评估查 evaluate_artifacts.py，审查启发式查 references/index.md。安装齐全仍需按任务事实选用。
+
+运行 `python3 .sge/sge.py evaluation-example` 可读取结构评估的合同、模式与正反样本。在空临时目录按 files 键展开到 examples/minimal-evaluation 下，使用评估器的 --case examples/minimal-evaluation 和 --candidate candidates/candidate-pass.json 或 candidates/candidate-fail.json。后一例缺必需来源，应报告 EVAL-LINEAGE-MISSING。示例不包含盲测材料。

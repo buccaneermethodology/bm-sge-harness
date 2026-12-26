@@ -82,9 +82,33 @@ class Tests(unittest.TestCase):
         for data in ({}, dict(BASE, version=True), dict(BASE, version=2), dict(BASE, event="")):
             self.assertNotIn("pass", [c["status"] for c in portability.evaluate(data, root=ROOT)["checks"]])
 
+    def test_domain_entry(self):
+        def run(*args):
+            proc = subprocess.run([sys.executable, "-B", ".sge/sge.py", *args],
+                                  cwd=ROOT, capture_output=True)
+            return proc.returncode, json.loads(proc.stdout)
+        os.environ["SGE_CONTROL_ROOT"] = str(self.base)
+        args = ("route", "--work", "research", "--goal", "提取字段")
+        self.assertNotIn("extraction", run(*args)[1])
+        self.assertNotEqual(run(*args, "--domain", "extract")[0], 0)
+        source = dict(version=1, goal="提取字段", stages=["提取", "核对"], exclusions=["发布"])
+        path = self.base / "extraction.json"
+        path.write_text(json.dumps(source))
+        code, result = run(*args, "--domain", "extract")
+        self.assertEqual(code, 0)
+        binding = result["extraction"]
+        self.assertEqual(binding["route"]["approved"], [])
+        self.assertEqual(binding["route"]["stages"], source["stages"])
+        path.write_text(json.dumps(dict(source, stages=["核对"])))
+        with self.assertRaisesRegex(ValueError, "extraction_contract_changed"):
+            portability.extraction(ROOT, source["goal"], binding)
+
     def test_real_scripts(self):
         case = self.base / "examples/minimal-evaluation"
-        for name, data in portability.example().items():
+        case_files = json.loads(subprocess.check_output([
+            sys.executable, "-B", ".sge/sge.py", "evaluation-example"], cwd=ROOT))["files"]
+        self.assertEqual(case_files, portability.example())
+        for name, data in case_files.items():
             path = case / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text(json.dumps(data))

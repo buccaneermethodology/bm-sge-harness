@@ -146,3 +146,17 @@ def verify(root, event, previous=None, target=None):
     require(status["sources"] and not any(c["blocks"] for c in status["checks"]),
             "portable_sources_mismatch")
     return status
+
+
+def extraction(root, goal, expected=None):
+    """仅为显式抽取任务读取仓库外的项目合同，重新核对首版绑定。"""
+    from . import controls
+    from .common import digest, encoded, require
+    source = controls.original(controls.folder(root), "extraction.json")
+    require(source["version"] == 1 and goal.strip() and source["goal"] == goal,
+            "wrong_extraction_contract")
+    route, state, _ = _route(dict(work="extract"), source)
+    require(state == "pass", "invalid_extraction_contract")
+    result = dict(binding=digest(encoded(source)), route=route, may_publish=False)
+    require(expected is None or result == expected, "extraction_contract_changed")
+    return result

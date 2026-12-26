@@ -332,6 +332,9 @@ def active(project, source, skills, config, args, identities):
                     batch=str(dest.relative_to(project)),status="readback_only")
     route = rec["route"]
     args.task_work = route["work"]
+    if "extraction" in route:
+        from . import portability
+        portability.extraction(project, rec["goal"], route["extraction"])
     recorded = route.get("skill_sources", {})
     requested = {k for k, v in recorded.items() if v["source"] == "global"}
     require(requested == set(args.global_skill),

@@ -65,3 +65,5 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 ## 审查与接续
 
 常规任务不默认前审。跨仓复用的通用成果定稿前须独立语义审查，改变已生效约定的高风险任务须联合前审，分别核实原意与实施准入，交付后另验。明确冲突只暂停受影响的放行，保留原件和可继续工作。无需签署。默认采用风险分级。项目明确配置冲突时核对来源，勿覆盖已有项目决定。保留策略的升级路径须另对照旧文字。用 `observe --id S-001 --evidence 事实.json` 追加带来源的事实。用 `gate --id S-001 --phase semantic` 核对定稿条件，实施与验收分别用 admission、acceptance。历史证据不足不补造。
+
+仅显式抽取任务在 route 或 start 加 `--domain extract`。维护者先核实项目范围及阶段，在仓库外的受信目录 SGE_CONTROL_ROOT 提供 extraction.json，例如 `{"version":1,"goal":"提取字段","stages":["提取","核对"],"exclusions":["发布"]}`。目标须与 --goal 相同，阶段和排除项不能交叉。恢复和收尾重核首次合同，变动后暂停该任务。其他任务不读这份合同。阶段映射不代表任何批准。结构评估正反例见 [安装说明](INSTALL.md)。
