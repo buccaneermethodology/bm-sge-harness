@@ -36,6 +36,8 @@ assert Path('.sge/skills.lock.json').read_text() == 'new'
 assert sys.argv[1:] == ['doctor', '--offline'] or sys.argv[1:3] == ['route', '--work']
 skills = {p.name: str(p.resolve()) for p in Path('.sge/skills').iterdir()}
 used = set(skills) - {"pdi", "llm-artifact-evaluator", "review-heuristics"}
+if sys.argv[3:] in (["pdi"], ["evaluation"]):
+    used = {"sge-governed-checkpoints", "dashboard-governance"}
 if sys.argv[-1] in ("pdi", "evaluation"):
     used.add("pdi" if sys.argv[-1] == "pdi" else "llm-artifact-evaluator")
 if sys.argv[1:] == ["route", "--work", "repair", "--review-target", "behavior"]:
