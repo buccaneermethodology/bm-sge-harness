@@ -25,6 +25,23 @@ PATTERNS = {
 }
 
 
+# 分开处理并列动作。禁止删除、禁止发布等约束仍保留在原始要求中，
+# 既不撤销同句的交付要求，也不能成为执行这些动作的授权。
+_BOUNDARY = re.compile(
+    r"[。；;，,、！!？?\r\n]+|但是|而是|但(?:要|需|仍|应|请|必须)?"
+    r"|(?:并且|同时|以及|并|且)(?=请|要|需|要求|禁止|不得|不|编写|制作|提供|允许|供|让|修改|调整|放宽|保留)"
+)
+_NEGATIVE_REUSE = re.compile(
+    r"仅引用|只引用|历史引用|仅供参考|仅限本|只限本|仅本项目|反例[：:]"
+    r"|禁止|不得|不要|切勿|严禁|无需(?:跨|供|让|推广|复用|编写|制作|提供|通用|考虑)"
+    r"|不(?:再|用|能|可|必|需要?|打算|支持|允许|适用|作为|做|考虑|面向|要求|涉及|向|供|提供|推广|跨|复用|通用|共享|写|编写|生成|制作|让|是)"
+)
+
+
+def clauses_of(text):
+    return [p.strip() for p in _BOUNDARY.split(text) if p.strip()]
+
+
 def reusable(text):
     """同一交付物、多个使用方与使用意图须关联。比较两个项目本身不构成推广。"""
     text = re.split(r"附件[：:]|参考材料[：:]", text, 1)[0]
@@ -33,13 +50,17 @@ def reusable(text):
                 r"|[两二三四五六七八九多\d]+个?(?:不同的?)?)\s*(?:仓库|仓|项目|代码库|工程)"
                 r"|跨(?:仓库?|项目|代码库)|(?:仓库|项目)[甲乙ab]与(?:仓库|项目)[甲乙ab]")
     use = r"复用|套用|沿用|照用|使用|通用|适用|共用|共享|通吃|拿来用|拿去用|直接用|直接拿来|直接执行|照搬|无需修改|原样执行"
-    for part in re.split(r"[。；;！!？?\n]|(?:但是|但要|改为)", text.lower()):
-        if re.search(r"仅引用|历史引用|仅供参考|仅限本|只限本|仅本项目|禁止|不得|不要|不(?:再|用|能|可|必|需要?|用于|打算|支持|允许|适用|作为|做|考虑|面向|要求|涉及|向|供|提供|推广|跨)|无需(?:跨|供|让|推广|复用)|反例[：:]", part):
+    prior_artifact = False
+    for part in clauses_of(text.lower()):
+        if _NEGATIVE_REUSE.search(part):
+            prior_artifact = False
             continue
+        prior_artifact = bool(re.search(artifact, part)) or (
+            prior_artifact and bool(re.match(r"可|能|供|让|适用|用于|面向", part)))
         if re.search(PATTERNS["reuse"], part, re.I):
             return True
         if re.search(audience, part) and re.search(use, part) and (
-                re.search(artifact, part) or re.search(r"拿来用|拿去用|复用|原样|照搬|套用|通用化", part)):
+                prior_artifact or re.search(r"拿来用|拿去用|复用|原样|照搬|套用|通用化", part)):
             return True
     return False
 
@@ -49,7 +70,7 @@ def intake(text):
         r"附件[：:]|参考材料[：:]", text) else (text, "", "")
     from .routing import risk_text
     direct_risk = risk_text(direct)
-    clauses = [s for s in re.split(r"[。；，\n]", direct_risk)
+    clauses = [s for s in clauses_of(direct_risk)
                if not re.match(r"\s*(?:仅引用|历史引用|只引用|不要|禁止修改|不得|不改变|不修改)", s)]
     intent = "。".join(clauses)
     facts = {key: bool(re.search(pattern, intent, re.I)) for key, pattern in PATTERNS.items()}

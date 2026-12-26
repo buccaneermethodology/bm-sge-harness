@@ -37,6 +37,27 @@ def product(path, config):
     return subject(path, config["product_paths"])
 
 
+_MISSING_BODY = re.compile(
+    r"(?:正文|阅读页|页面|body)[^，,。；;\n]{0,12}(?:不存在|缺失|未生成|未找到|无法打开|打不开|为空|不可读|存在\s*[=:：]\s*(?:false|否|0)(?![a-z0-9]))"
+    r"|(?:缺少|找不到|没有生成|未生成)(?:知识|说明)?(?:正文|阅读页)", re.I)
+_HISTORY = re.compile(r"此前|之前|先前|起初|最初|原先|曾经|上次|修复前|首轮|首次|先前|历史记录|原来")
+_REPAIRED = re.compile(r"(?:现在|当前|现已|目前|已|本次|修复后|复验|复查).{0,12}(?:补齐|补全|恢复|修复|重建|生成|可读|已存在|存在\s*[=:：]\s*(?:true|是|1))", re.I)
+
+
+def body_contradiction(text):
+    """每份观察独立核验。只消解明确指向过去且随后有恢复记录的缺失。"""
+    historical = False
+    for clause in re.split(r"[，,。；;\r\n]|(?=现已|现在|目前|当前|修复后|本次)", text):
+        problem = _MISSING_BODY.search(clause)
+        if problem:
+            if not _HISTORY.search(clause[:problem.start()+2]):
+                return True
+            historical = True
+        elif historical and _REPAIRED.search(clause):
+            historical = False
+    return historical
+
+
 def delivery_checks(project, dest, rec, state, delta):
     """核对实际提交的文本、当前有效的结果与知识源指向的阅读产物。"""
     signals, issues, pages = set(), set(), set()
@@ -47,7 +68,7 @@ def delivery_checks(project, dest, rec, state, delta):
         orchestration.intake(t)["facts"]["knowledge"] for t in intent))
     claims = []
     for t in intent:
-        for clause in re.split(r"[。；，\n]", t):
+        for clause in orchestration.clauses_of(t):
             if not re.search(r"不(?:需要?|要|新增|生成|修改|更新)|无需|仅引用|反例|删除|移除", clause):
                 claims.append(clause)
     if orchestration.reusable("，".join(intent)):
@@ -80,18 +101,16 @@ def delivery_checks(project, dest, rec, state, delta):
         if key not in active or event["outcome"] != "passed":
             continue
         evidence = safe(dest,event["evidence"])
-        text = event["observed"]
+        statements = [event["observed"]]
         if evidence.is_file() and evidence.suffix.lower() in (".txt",".md",".log",".json"):
             try:
-                text += "\n" + evidence.read_text(encoding="utf-8-sig")
+                statements.append(evidence.read_text(encoding="utf-8-sig"))
             except UnicodeError:
                 if knowledge:
                     issues.add("unreadable_evidence")
-        if orchestration.reusable(text):
+        if any(orchestration.reusable(t) for t in statements):
             signals.add(event["evidence"])
-        if knowledge and re.search(
-            r"(?:正文|阅读页|页面|body).{0,12}(?:不存在|缺失|未生成|未找到|无法打开|打不开|为空|不可读|存在\s*[=:：]\s*(?:false|否|0)\b)"
-            r"|(?:缺少|找不到|没有生成|未生成)(?:知识|说明)?(?:正文|阅读页)", text, re.I):
+        if knowledge and any(body_contradiction(t) for t in statements):
             issues.add("contradictory_evidence:" + key)
     if knowledge:
         for clause in claims:

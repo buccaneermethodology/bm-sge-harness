@@ -169,3 +169,33 @@ class Delivery(unittest.TestCase):
         self.assertIn(b"installed_tool_drift", doctor().stdout)
         tool.unlink()
         self.assertNotEqual(doctor().returncode, 0)
+
+    def test_negation_scope(self):
+        goal = "编写跨仓复用的通用 Goal"
+        for sep in ("，", ",", "。", "、", "\n", "；", "并且", "同时"):
+            for text in (goal + sep + "禁止删除原始数据", "不得发布" + sep + goal,
+                         "编写任务书供不同项目使用" + sep + "不要修改权限"):
+                self.assertEqual(flow.intake(text)["mode"], "independent", text)
+        for text in ("禁止跨仓复用", "仅限本仓，不要编写通用任务书", "不得跨项目使用模板",
+                     "不需要通用 Goal、不要制作跨仓模板", "比较两个仓库，禁止删除原件"):
+            self.assertEqual(flow.intake(text)["mode"], "ordinary", text)
+        for text in ("禁止跨仓复用，调整用户权限", "编写通用 Goal，禁止删除、放宽验收标准"):
+            self.assertEqual(flow.intake(text)["mode"], "joint", text)
+
+    def test_combined_closeout(self):
+        self.cli("start","--work","research","--builder","developer",
+                 "--goal","编写跨仓复用的通用 Goal，禁止删除原始数据",
+                 "--accept","空表输出零行","--counterexample","多出一行")
+        self.ev.write_text("模拟复核，空表输出零行")
+        self.submit()
+        self.cli(*fixture.FINAL, fail="review_pending")
+
+    def test_body_timeline(self):
+        from tools.lifecycle import body_contradiction
+        for text in ("此前正文缺失，现已补齐并复查，正文存在=True",
+                     "上次阅读页打不开。本次已恢复", "修复前正文不存在\n修复后正文可读"):
+            self.assertFalse(body_contradiction(text), text)
+        for text in ("正文存在=False", "此前正文缺失，目前仍然打不开",
+                     "此前正文缺失，现已补齐，当前正文存在=False",
+                     "正文不存在，正文存在=True", "此前正文缺失"):
+            self.assertTrue(body_contradiction(text), text)
