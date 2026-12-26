@@ -5,6 +5,7 @@ import html
 from pathlib import Path
 from urllib.parse import quote
 
+from . import scope as trace_scope
 from . import orchestration, board, inventory, routing, changes
 from .common import digest, encoded, load, require, safe, write
 
@@ -25,6 +26,7 @@ def filled(*values):
 def evidence(dest, name):
     require(filled(name) and Path(name).parts and Path(name).as_posix() == name
             and Path(name).parts[0].casefold() not in {p.casefold() for p in SYSTEM}
+            and not Path(name).parts[0].casefold().startswith(("recovery-",".recovered-"))
             and not name.endswith(".sig"), "execution_evidence_required")
     path = safe(dest, name)
     require(path.is_file() and path.stat().st_nlink == 1, "missing_evidence: " + name)
@@ -53,9 +55,15 @@ def initial(args, route, baseline):
         incoming = load(args.from_handoff)
         packet = incoming.get("packet", incoming)
         require(digest(encoded(packet)) == args.handoff_sha256, "handoff_digest_mismatch")
-        require(packet["version"] == 1 and packet["state"] == "doing" and packet["pending"]
+        require(packet["version"] in (1,2) and packet["state"] == "doing" and packet["pending"]
                 and packet["base"] == baseline["head"] and baseline["head"]
                 and not baseline["existing"], "clean_handoff_base_required")
+        if packet["version"] == 1:
+            require(not ({"intent","boundary","trace_required"} & packet.keys()),"handoff_scope_mismatch")
+        if packet["version"] == 2:
+            require(packet["boundary"]["head"] == packet["head"] and packet["boundary"]["scope_root"]
+                    == digest(encoded(packet["intent"])) and packet["trace_required"] ==
+                    (not packet["intent"].get("inline",False)), "handoff_scope_mismatch")
         require(route["high"] and (not packet["external"] or route["external"]),
                 "handoff_risk_required")
         plan["predecessor"] = dict(packet=packet, sha256=args.handoff_sha256)
@@ -78,7 +86,10 @@ def item(expected, source, owner, level, example, status="pending", external=Fal
 
 def scope(record):
     plan = record["plan"]
-    require(plan["version"] == 1 and plan["criteria"]
+    if "scope_version" in record or "intent" in record or "scope_root" in record or plan["version"]==2:
+        require(record.get("scope_version")==2 and plan["version"]==2 and
+                record["scope_root"]==digest(encoded(record["intent"])), "scope_version_required")
+    require(plan["version"] in (1,2) and plan["criteria"]
             and "\n".join(plan["criteria"]) == record["accept"], "original_requirements_changed")
     require((plan["level"] not in ("index", "commit", "remote") or record["route"]["high"])
             and (plan["level"] != "remote" or record["route"]["external"]), "incorrect_risk_level")
@@ -148,6 +159,8 @@ def apply(dest, record, items, event, root=None):
         require(evidence(dest, event["evidence"]) == event["sha256"]
                 and load(safe(dest, event["evidence"])) == event["payload"], "observation_drift")
         orchestration.observation(event["payload"])
+    elif kind == "trace":
+        require(record.get("scope_version")==2 and isinstance(event["data"],dict),"scope_v2_required")
     elif kind == "note":
         require(filled(event["next"]), "next_required")
     elif kind == "amend":
@@ -241,7 +254,7 @@ def read(dest, record, *, final=False):
         require(not pending, "unresolved_requirements: " + ", ".join(pending))
         require(any(v["status"] == "passed" for k, v in items.items() if k not in specialist(record) and k not in routing.SPECIALISTS.values()),
                 "no_verified_requirement")
-    return dict(pending=pending, items=items, events=events, head=previous)
+    return trace_scope.attach(dest,record,dict(pending=pending, items=items, events=events, head=previous))
 
 
 def trusted_receipt(root, event):
@@ -260,7 +273,10 @@ def trusted_receipt(root, event):
 def append(root, dest, record, args, state):
     fields = dict(observe="evidence", note="next", amend="source because replaces defer decision accept counterexample level high external authorization target",
                   record="item entry input observed outcome evidence before counterexample")
-    event = {k: getattr(args, k) for k in fields[args.command].split()}
+    event = (trace_scope.trace(root,dest,record,state,args) if args.command=="trace" else
+             {k: getattr(args, k) for k in fields[args.command].split()})
+    if event is None:
+        return state
     event.update(kind=args.command, owner=args.owner or record["builder"], previous=state["head"])
     if args.command == "observe":
         event["sha256"] = evidence(dest, args.evidence)
@@ -299,7 +315,16 @@ def append(root, dest, record, args, state):
     if "sha256" in event and "verifier" in record:
         name = event.get("evidence") or event["decision"]
         event["executable"] = bool(safe(dest, name).stat().st_mode & 0o111)
+    if record.get("scope_version")==2:
+        if event["kind"]=="amend" and (event["replaces"] or event["defer"]):
+            require(record["intent"].get("inline") and not any(e.get("revision") for e in state["events"]),
+                    "scope_decision_required: trace --sync")
+        trace_scope.stamp(root,record,event,state["events"])
     apply(dest, record, state["items"], event, root)
+    if record.get("scope_version")==2:
+        updated = dict(items=state["items"],events=state["events"]+[event],head=digest(encoded(event)),
+                       pending={k:v for k,v in state["items"].items() if v["status"] not in ("passed","deferred","replaced")})
+        return trace_scope.attach(dest,record,updated)
     if record.get("origin_kind") == "manual":
         require(event["kind"] != "amend" or not (event["replaces"] or event["defer"]), "manual_scope_change_requires_review")
         events = state["events"] + [event]
@@ -334,8 +359,15 @@ def packet(record, state, report=None):
         # 仅审查未完成时允许交接。继承原条件，不继承已通过的结论。
         pending = {k:v for k,v in state["items"].items() if k.startswith(("R","P-"))
                    and v["status"] == "passed"}
+    extra = {}
+    if "boundary" in state:
+        b = state["boundary"]
+        doc = trace_scope.current_scope(record,state["events"])
+        if b["blockers"] and not doc.get("inline"):
+            pending.update({k:v for k,v in state["items"].items() if k.startswith(("R","P-"))})
+        extra = dict(intent=doc, boundary=b, trace_required=not doc.get("inline",False))
     require(pending, "no_pending_requirements")
-    return dict(version=1, id=record["id"], base=record["baseline"]["head"], state="doing",
+    return dict(version=2 if extra else 1, **extra, id=record["id"], base=record["baseline"]["head"], state="doing",
                 goal=record["goal"], original=digest(encoded(record)), head=state["head"],
                 pending=pending, external=record["route"]["external"] or any(
                     e.get("external") for e in state["events"]),
@@ -358,7 +390,18 @@ def pointer(record, state, done):
         status += " · " + record["registration"]["row"][7]
         if not done and any(v["status"] in ("failed","blocked") for v in state["pending"].values()):
             status += " · 有失败或受阻，查执行页"
+    if "boundary" in state:
+        b=state["boundary"]
+        status = board.cell(trace_scope.summary(b))+" · "+status+" <!-- "+b["scope_root"]+" "+b["decision_sha"]+" -->"
     return status + " <!-- " + state["head"] + " -->"
+
+
+def next_cell(record,state,done):
+    if not done:
+        return board.cell(handover(record,state))
+    if "boundary" in state:
+        return board.cell(state["boundary"]["owner"]+" · 按需跟进")
+    return "按需跟进"
 
 
 def handover(record, state):
@@ -375,6 +418,9 @@ def handover(record, state):
             return prefix + item["owner"] + (" 复验 "+key+" "+cases[0]["input"] if cases
                                              else " 核对 "+key+" "+item["expected"])
         return prefix + "核对 " + "、".join(state["pending"])
+    if state.get("boundary",{}).get("blockers"):
+        b=state["boundary"]
+        return prefix+b["owner"]+" · "+b["next"]
     return "核对证据后执行 finish"
 
 
@@ -417,6 +463,10 @@ def pages(record, state, final=None):
     intro = [f"# {record['id']} · {clean(record['goal'])}", "",
              f"主线 {clean(record['track'])} · 阶段 {clean(plan['stage'] or '单项任务')} · "
              f"实施 {clean(record['builder'])} · [登记](../../Sessions.md) · [跨任务决定](../../Decisions.md)"]
+    if "boundary" in state:
+        b=state["boundary"]
+        intro += ["",clean(trace_scope.summary(b)), "", "缺口 "+clean("、".join(b["blockers"]) or "另核原准入条件"),
+                  "", "判断 "+b["decision_sha"]]
     if record.get("origin_kind") == "manual":
         intro = [line.replace("../../", "../../../") for line in intro]
         intro += ["", "原开工时间未知。接续时间 "+clean(record["continued_at"])+" · [原登记](../README.md) · [接续原件](accession.json)"]
@@ -456,7 +506,9 @@ def pages(record, state, final=None):
     failures = {}
     for n, e in enumerate(events, 1):
         title = f"[第 {n} 条](events/{n:06d}.json) · {clean(e['owner'])} · "
-        if e["kind"] == "observe":
+        if e["kind"] == "trace":
+            text = "按原件核对范围与逐项观察，详见本次事件"
+        elif e["kind"] == "observe":
             text = "重判断据 " + link(e["evidence"]) + " · " + clean(e["payload"]["kind"])
         elif e["kind"] == "note":
             text = "交接 " + clean(e["next"])
@@ -478,9 +530,23 @@ def pages(record, state, final=None):
                     text += " · 复验对应 " + "、".join(f"[第 {i} 条](events/{i:06d}.json)"
                                                      for i in failures.pop(case))
         execution += ["", "- " + title + text]
+    if "boundary" in state:
+        doc=trace_scope.current_scope(record,events)
+        for seg in doc.get("segments",[]):
+            goal += ["", clean(seg["id"]+" · "+seg["source_id"]+" · "+seg["locator"]+" · "+
+                               seg["disposition"]+" · "+seg["reason"]+" · "+"、".join(seg["assertion_ids"]))]
+        for a in doc.get("requirements",[]):
+            goal += ["",clean(a["id"]+" · "+a["scenario"]+" · "+a["expected"]+" · 反例 "+a["negative"])]
+        for key,v in b["evidence_index"].items():
+            if isinstance(v,list):
+                execution += ["",clean(key+" · "+v[0]+" · "+v[3])+" · "+link(v[1])+" · "+clean(v[2])]
     if not events:
         execution += ["", "尚无执行证据。"]
     end = ["## 收尾与结论边界" if final else "## 阶段小结 · 尚未关单", ""]
+    if "boundary" in state:
+        end += [clean(trace_scope.summary(b)), "", "判断 "+b["decision_sha"],""]
+        for key,v in b["results"].items():
+            end.append("- "+clean(key+" · "+v.get("status",v.get("task"))))
     for key, v in items.items():
         end += [f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])}"
                 + (" · " + link(v["evidence"]) if "evidence" in v else "")]

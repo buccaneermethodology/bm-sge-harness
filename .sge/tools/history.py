@@ -1,6 +1,6 @@
 """历史原件只读。核对仓外保存的旧快照、升级清单和当前适用条件。"""
 import os
-from . import changes, board, journal
+from . import changes, board, journal, scope
 from .common import load, require, safe
 from .verification import independent, inventory, ledger, epoch, pin, policy
 
@@ -88,14 +88,23 @@ def current_tool(root, source, record):
 
 
 def unresolved(state):
-    return sorted(key for key, item in state["items"].items()
+    return scope.open_failures(state) + sorted(key for key, item in state["items"].items()
                   if item["status"] in ("failed", "blocked") or item.get("unresolved_cases"))
+
+
+def failure_reason(sid, state, failed):
+    prefix = "unresolved_scope_failures" if scope.open_failures(state) else "unresolved_failures"
+    return prefix + ": " + sid + " " + ", ".join(failed)
 
 
 def independent_failure(root, host, sid, other, paths, state, participants):
     """独立意见须明确指向仍未解决的那一版事件、候选及共享依赖。"""
     proof = host.get("isolation", {}).get(sid, {}).get(other)
     if not proof or proof.get("other_head") != state["head"]:
+        return False
+    # 分项与父项各自核实失败候选及依赖，不能互相替代。
+    if scope.open_failures(state) and not scope.isolated(
+            root, host, sid, other, paths, state, participants):
         return False
     samples = proof.get("failed_candidates", {})
     remote = set()
@@ -184,6 +193,9 @@ def verify(root, source, skills, config, rows, sid, host, upgrades, state, final
     if old:
         archive = origin(root,host,sid,row,record,candidate)
         review_current(root,host,sid,record,archive,candidate)
+    if "boundary" in state and not scope.current_scope(record,state["events"]).get("inline"):
+        b = scope.live(root,dest,record,state)
+        require(b["can_finish"],"current_scope_invalid: "+sid)
     journal.validate_targets(root,dest,record,state,historical=True)
     lifecycle.limits(root,config,record,candidate,final["kb"],state)
     lifecycle.validate_contract(root,skills,record)
@@ -234,7 +246,7 @@ def local(root, source, skills, config, sid, rows, delta):
             state, _ = lifecycle.verify_pages(dest, rec, row)
             failed = unresolved(state)
             if failed:
-                reason = "unresolved_failures: " + other + " " + ", ".join(failed)
+                reason = failure_reason(other, state, failed)
                 participants = [rec["builder"], lifecycle.record_for(root,sid,rows[sid][1])[1]["builder"]]
                 require(independent_failure(root,host,sid,other,delta,state,participants), reason)
                 gaps[other] = reason
@@ -288,6 +300,8 @@ def authorize_active(root, source, rec, state, delta, operation):
     require(host, "rules_changed: current_review_required")
     check_install(root,host)
     key = pin([rec,state["head"],delta,operation,epoch(root,host)])
+    if "boundary" in state and not scope.current_scope(rec,state["events"]).get("inline"):
+        key=pin([key,state["boundary"]["decision_sha"],scope.host(root,rec["id"])[0]])
     proof = host.get("reassessment",{}).get(key)
     require(proof and proof["task"] == rec["id"] and proof["operation"] == operation
             and proof["verified"] is True and not proof["missing"]

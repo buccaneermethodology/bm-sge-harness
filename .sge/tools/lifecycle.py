@@ -4,7 +4,7 @@ import fnmatch
 import json
 import re
 from pathlib import Path
-from . import manual_continuation as manual, history
+from . import manual_continuation as manual, history, scope, scope_transaction
 from . import controls, orchestration, board, changes, reviews, routing, review_cards, journal
 from .common import digest, encoded, load, require, safe, script, write
 
@@ -252,6 +252,11 @@ def start(project, skills, source, args, route):
     if args.controls:
         rec["controls"] = controls.freeze(project,rec)
     items = journal.scope(rec)
+    # 分别核对登记来源和范围，不让一句展示文字或否定语作用到其他字段。
+    original = ([info.get("source"), *info["row"][7].removeprefix("范围 ").split(" · 依赖 ",1)]
+                if args.id else [args.boundary])
+    scope.initialize(project, rec, items, *original)
+    scope.stamp(project,rec)
     if not args.id:
         info = board.reserve(project,skills,source,lines,rows,tracks,args)
         lines, rows, _ = board.read(project,skills,source)
@@ -260,18 +265,20 @@ def start(project, skills, source, args, route):
     if args.stage in stages:
         rec["stage_entry"] = stages[args.stage]["entry"]
         rec["stage_hash"] = digest(safe(project,rec["stage_entry"]).with_name("plan.json").read_bytes())
-    board.begin(project, lines, rows, rec, args.deliverable)
+    initial = journal.read(board.batch(project,sid),rec)
+    scope_transaction.publish(project,lines,rows,rec,initial,{"start.json":encoded(rec)})
     _, rows, _ = board.read(project, skills, source)
     require(rows[sid][1][3] == "doing", "registration_readback_failed")
     initial = journal.read(board.batch(project,sid), rec)
     current = orchestration.candidate(project, rec, initial, {})
     assessment = orchestration.snapshot(rec, initial, current, "start",
                                          adapters=controls.adapters(project,rec,current))
-    return dict(id=sid, route=route, assessment=assessment, entries=routing.entries(route, skills), requirements=items,
+    assessment["boundary"]=initial["boundary"]
+    return dict(id=sid, route=route, boundary=initial["boundary"], assessment=assessment, entries=routing.entries(route, skills), requirements=items,
                 batch=str(board.batch(project, sid).relative_to(project)),
                 existing_changes=sorted(rec["baseline"]["existing"]),
                 status="implementation" if assessment.get("can_implement") else "draft",
-                next="按编号 record，满足要求后 finish。对外操作先核对真实授权。", may_publish=False)
+                next=initial["boundary"].get("next_action","按编号 record，满足要求后 finish。对外操作先核对真实授权。"), may_publish=False)
 
 
 def validate_contract(project, skills, rec):
@@ -301,6 +308,8 @@ def record_for(project, sid, row):
                 == rec["stage_hash"], "stage_drift: "+sid)
     if "registration" in rec:
         plan = rec["registration"]
+        if plan.get("scope_version")==2 or rec.get("policy")==history.policy(project):
+            require(rec.get("scope_version")==2,"scope_version_required")
         require(row[4] == rec.get("deliverable",row[4]) and row[4].endswith("/Progress.md)") and plan["started"] and plan["row"][:4] == row[:3]+["todo"]
                 and board.validate_plan(dest,plan["row"]) == {"registered":None, **{k:v for k,v in plan.items() if k not in ("started","method")}}
                 and (dest/"registration.json").exists() == bool(plan.get("registered")), "registration_drift: "+sid)
@@ -316,7 +325,7 @@ def record_for(project, sid, row):
                         ("id", "track", "goal", "accept", "scope", "builder", "baseline", "contract")),
                 "legacy_binding_mismatch")
     require(rec["id"] == sid and rec["track"] == row[1] and row[2] == board.cell(rec["goal"])[:100]
-            and row[5] == board.cell(rec["accept"])[:150], "registry_binding_mismatch")
+            and row[5] == board.criteria(rec), "registry_binding_mismatch")
     require(rec["protocol"] == "proportional", "protocol_mismatch")
     return dest, rec
 
@@ -379,6 +388,9 @@ def completion(dest, rec, state, candidate, kb, tree=None):
         result["evidence_executable"] = {
             name: bool((dest/name).stat().st_mode & 0o111) for name in evidence
         }
+    if "boundary" in state:
+        result["boundary"]=state["boundary"]
+        require(state["boundary"]["can_finish"],"scope_pending")
     if rec.get("origin_kind") == "manual":
         result.update(origin_kind="manual",origin_sha256=digest((dest/"accession.json").read_bytes()),
                       acceptance=manual.close(dest.parents[3],rec,state,historical=tree is not None))
@@ -408,6 +420,10 @@ def completion(dest, rec, state, candidate, kb, tree=None):
     require(report["policy"] != "冲突待定", "review_policy_conflict")
     require(report.get("review", {}).get("status") == "clear", "review_pending")
     require(not report["required_checks_pending"], "required_check_pending")
+    if "boundary" in state:
+        report["boundary"]=state["boundary"]
+        if state["boundary"]["independent"]=="passed":
+            report["independent_review"]=True
     return dict(result, assessment=report, independent_review=report["independent_review"])
 
 
@@ -420,7 +436,7 @@ def verify_pages(dest, rec, row):
         final = load(path)
     state = journal.read(dest, rec, final=done)
     require(row[7] == journal.pointer(rec, state, done), "event_pointer_mismatch")
-    require(row[6] == ("按需跟进" if done else board.cell(journal.handover(rec, state))),
+    require(row[6] == journal.next_cell(rec,state,done),
             "handover_mismatch")
     if done:
         require(rec["baseline"]["head"], "initial_baseline_required")
@@ -475,12 +491,13 @@ def active(project, source, skills, config, args, identities):
         return carry(project, source, skills, identities, dest, rec, lines, rows)
     if "plan" not in rec:
         require(args.command == "resume", "legacy_task: continue --id " + sid)
-        return dict(id=sid, state=row[3], goal=rec["goal"], accept=rec["accept"], legacy=True,
+        return dict(id=sid, state=row[3], goal=rec["goal"], accept=rec["accept"], legacy=True, boundary=scope.live(project,dest,rec,{}),
                     next=("continue --id " + sid if row[3] == "doing" else "历史任务，仅按需验签"),
                     previous_next=row[6], batch=str(dest.relative_to(project)),
                     rules_changed=rec["rules"] != rule_hash(source), may_publish=False)
     review_cards.verify(project, source, dest, rec, skills, identities)
     state, final = verify_pages(dest, rec, row)
+    boundary = scope.live(project,dest,rec,state)
     continued = rec.get("origin_kind") == "manual"
     if continued and row[3] == "doing" and args.command not in ("resume","handoff"):
         manual.current(project, rec)
@@ -514,6 +531,9 @@ def active(project, source, skills, config, args, identities):
         if dynamic:
             report["additional_clauses"] = orchestration.clauses(
                 dict(route, skills=dynamic, skill_sources=identities), skills)
+        report["boundary"]=scope.live(project,dest,rec,state)
+        if report["boundary"].get("independent")=="passed":
+            report["independent_review"]=True
         return report
 
     if args.command == "gate":
@@ -534,6 +554,8 @@ def active(project, source, skills, config, args, identities):
             history.local(project,source,skills,config,sid,rows,delta)
             verified = [e for e in state["events"] if e["kind"] == "record"]
             require(verified and verified[-1]["candidate"] == digest(encoded(delta)), "candidate_drift")
+            if "boundary" in state:
+                require(boundary["can_finish"],"scope_pending")
         require(ready[phase], "review_pending: "+phase)
         return dict(id=sid, phase=phase, assessment=report, may_publish=False)
     if args.command == "resume":
@@ -544,7 +566,7 @@ def active(project, source, skills, config, args, identities):
             host = history.host_data(project)
             verdict = history.verify(project,source,skills,config,rows,sid,host,history.check_install(project,host),
                                      state,final,rec,row,dest)
-        return dict(id=sid, verification=verdict, global_verified=False, pending=state["pending"], next=row[6], assessment=assess(state),
+        return dict(id=sid,boundary=boundary, verification=verdict, global_verified=False, pending=state["pending"], next=row[6], assessment=assess(state),
                     continuation=(dict(time=rec["continued_at"], actor=rec["builder"], historical_start=None,
                                        review_id=manual.receipt(project, rec, state)) if continued else None),
                     additions=[e for e in state["events"] if e["kind"] == "amend"],
@@ -557,29 +579,35 @@ def active(project, source, skills, config, args, identities):
     require(row[3] == "doing", "inactive_task")
     if args.command == "handoff":
         report = assess(state)
-        packet = journal.packet(rec, state, report)
+        packet = journal.packet(rec,dict(state,boundary=boundary) if "boundary" in state else state,report)
         if "facts" in report:
             packet.update(risk_facts=report["facts"], candidate=report["candidate"])
         return dict(packet=packet, assessment=report, sha256=digest(encoded(packet)), may_publish=False)
     if args.command not in ("note","amend") and not (args.command == "record" and args.outcome != "passed"):
         history.authorize_active(project, source, rec, state, delta, args.command)
-    if args.command in ("note", "amend", "record", "observe"):
+    if args.command in ("note", "amend", "record", "observe","trace"):
         if args.command == "record" and args.outcome == "passed" and "intake" in route:
             report = assess(state)
             if set(route["work"]) & {"implementation", "repair"}:
                 require(not report["facts"].get("design_only"), "design_only")
             if report.get("review",{}).get("mode") == "joint":
                 require(report["can_implement"], "joint_review_pending")
+        old_head=state["head"]
         state = journal.append(project, dest, rec, args, state)
+        if old_head==state["head"]:
+            return dict(id=sid,head=old_head,boundary=boundary,status="unchanged",may_publish=False)
         note = journal.handover(rec, state)
         if continued:
             pages = journal.pages(rec,state)
             pages["events/%06d.json" % len(state["events"])] = encoded(state["events"][-1])
             manual.publish(project, lines, rows, rec, state, pages)
+        elif "boundary" in state:
+            scope_transaction.publish(project,lines,rows,rec,state,
+                {"events/%06d.json"%len(state["events"]):encoded(state["events"][-1])})
         else:
             board.project_pages(dest, rec, state)
             board.update(project, lines, rows, sid, False, note, journal.pointer(rec, state, False))
-        return dict(id=sid, next=note, pending=state["pending"], assessment=assess(state), head=state["head"], may_publish=False)
+        return dict(id=sid,boundary=state.get("boundary"), next=note, pending=state["pending"], assessment=assess(state), head=state["head"], may_publish=False)
     require(args.command == "finish", "unsupported_lifecycle_command")
     changes.check_index(project)
     require(rec["baseline"]["head"], "initial_baseline_required")
@@ -589,19 +617,26 @@ def active(project, source, skills, config, args, identities):
     state = journal.read(dest, rec, final=True)
     journal.validate_targets(project, dest, rec, state)
     gaps = history.local(project, source, skills, config, sid, rows, actual)
+    if "boundary" in state:
+        boundary=scope.live(project,dest,rec,state)
+        if not boundary["can_finish"]:
+            return dict(id=sid,status="blocked",error="scope_pending: candidate_drift or missing evidence",
+                        boundary=boundary,may_publish=False,global_verified=False)
     final = completion(dest, rec, state, actual, kb)
     if continued:
         manual.close(project, rec, state)
         pages = journal.pages(rec, state, final)
         pages["completion.json"] = encoded(final)
         manual.publish(project, lines, rows, rec, state, pages, done=True)
+    elif "boundary" in state:
+        scope_transaction.publish(project,lines,rows,rec,state,{"completion.json":encoded(final)},final)
     else:
         write(safe(dest, "completion.json"), encoded(final))
         board.project_pages(dest, rec, state, final)
         board.update(project, lines, rows, sid, True, "", journal.pointer(rec, state, True))
     _, rows, _ = board.read(project, skills, source)
     verify_pages(dest, rec, rows[sid][1])
-    return dict(id=sid, status="done", candidate=actual, kb=kb, requested_scope="task",
+    return dict(id=sid,boundary=boundary, status="done", candidate=actual, kb=kb, requested_scope="task",
                 global_verified=False,global_status="blocked" if gaps else "not_checked",global_blockers=gaps,
                 independent_review=final["independent_review"], assessment=final.get("assessment", {"status":"历史记录不足"}),
                 may_publish=False)
@@ -695,9 +730,10 @@ def check(project, source, skills, config, base, ci=False):
             changed = touched or old.get(sid) != "| " + " | ".join(row) + " |"
             if "plan" in record:
                 state, _ = verify_pages(dest, record, row)
+                decisions[sid]["boundary"] = scope.live(project, dest, record, state)
                 failed = history.unresolved(state)
                 if failed:
-                    reason = "unresolved_failures: " + sid + " " + ", ".join(failed)
+                    reason = history.failure_reason(sid, state, failed)
                     decisions[sid].update(current="blocked", reason=reason, unresolved=failed)
                     global_gaps[sid] = reason
                     # 只有确实空的区间，或已核对失败样本与依赖的区间，才能局部通过。
@@ -716,6 +752,7 @@ def check(project, source, skills, config, base, ci=False):
                     "legacy_history_changed: " + sid)
             return
         state, final = verify_pages(dest, record, row)
+        decisions[sid]["boundary"]=scope.live(project,dest,record,state)
         verdict = history.verify(project,source,skills,config,rows,sid,host,upgrades,state,final,record,row,dest)
         decisions[sid].update(verdict)
         new = set(verdict["owned"]).intersection(actual)
@@ -802,6 +839,7 @@ def overview(project, source, skills, config):
                     manual.current(project,rec)
             if rec.get("plan"):
                 state,final = verify_pages(dest,rec,row)
+                task["boundary"]=scope.live(project,dest,rec,state)
                 if final:
                     host = history.host_data(project)
                     task["verification"] = history.verify(project,source,skills,config,rows,sid,host,

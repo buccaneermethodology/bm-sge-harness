@@ -94,3 +94,5 @@ python3 .sge/sge.py start --work import_tree release --high --external \
 | decision_source | 采纳决定、版本和可核对出处 |
 
 `python3 .sge/sge.py strategy-check` 先查阅读页一致性，再分别报告缺失章节和字段。`incomplete` 说明还有缺口，`declared` 仅代表声明齐全，`approved` 始终为假。工具不会执行这些字段中的命令。模板的 `doctor` 可用与项目采纳完成是两件事。
+
+[按原题逐项核验、追溯变更和恢复事务](SCOPE.md) · 新计划版本 2，旧记录分项未知。原定本地、业务验收与发布分别核对。

@@ -156,6 +156,13 @@ def manual(dest, row):
     return plan
 
 
+def criteria(record):
+    value = cell(record["accept"])
+    if record.get("scope_version")==2 and len(value)>150:
+        return "完整条件及限制见交付页，按原意逐项核对"
+    return value[:150]
+
+
 def reserve(root, skills, source, lines, rows, tracks, args):
     from .journal import filled
     require(args.track in tracks and tracks[args.track][3] in {"todo","doing"}, "missing_track")
@@ -170,7 +177,7 @@ def reserve(root, skills, source, lines, rows, tracks, args):
         require(folder.name[5:] in rows, "orphan: "+folder.name+" 请先核对主表和原件")
     require(not dest.exists(), "orphan: "+sid)
     row = [sid,args.track,cell(args.goal)[:100],"todo",label(args.deliverable,sid),
-           cell(" ".join(args.accept))[:150],cell(args.first),
+           criteria(dict(accept=" ".join(args.accept),scope_version=2)),cell(args.first),
            "范围 "+cell(args.boundary)+" · 依赖 "+cell(args.depends)]
     stamp = now()
     body = (f"# {sid} · {cell(args.goal)}\n\n[主表](../../Sessions.md) · {args.track} · 首次登记 todo · {stamp}\n\n"
@@ -179,7 +186,7 @@ def reserve(root, skills, source, lines, rows, tracks, args):
     require(all(len(cell(v)) <= limit for v,limit in [(args.goal,100),(" ".join(args.accept),150)])
             or args.command == "start","登记摘要过长，请保留范围、条件与例外，细节放原件")
     info = dict(row=row, registered=stamp, original=digest(body), goal=args.goal,
-                criteria=args.accept, source=args.source)
+                criteria=args.accept, source=args.source,scope_version=2)
     pos = max((i for i,_ in rows.values()), default=next(i for i,v in enumerate(lines)
               if v.lstrip().startswith("|"))+1)+1
     lines.insert(pos,"| "+" | ".join(row)+" |")
@@ -282,11 +289,12 @@ def manage(root, skills, source, args):
     return dict(id=args.id,status="cancelled",may_publish=False)
 
 
-def project_pages(dest, record, state, final=None, *, check=False):
+def project_pages(dest, record, state, final=None, *, check=False,collect=False):
     """保留首次登记入口，新增执行页与旧版主入口分开。"""
     from . import journal
     if "registration" not in record:
         return journal.render(dest,record,state,final,check=check)
+    collected = {}
     result = journal.pages(record,state,final)
     for key in journal.PAGES:
         path = safe(dest,"Progress.md" if key=="README.md" else key)
@@ -301,7 +309,10 @@ def project_pages(dest, record, state, final=None, *, check=False):
             if stage and re.fullmatch("SP-[0-9]{3,}",stage):
                 entry = record.get("stage_entry",f"Dashboard/Artifacts/Goal-{record['id']}/{stage}/README.md")
                 raw += f"\n[阶段计划](../../{entry.removeprefix('Dashboard/')})\n".encode()
-        if check:
+        if collect:
+            collected[path.name]=raw
+        elif check:
             require(path.is_file() and path.read_bytes()==raw,"task_page_drift: "+path.name)
         else:
             write(path,raw)
+    return collected

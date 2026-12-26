@@ -66,6 +66,12 @@ def parser():
     cancel = cmds.add_parser("cancel")
     for key in ("id","reason","source"):
         cancel.add_argument("--"+key, required=True)
+    trace = cmds.add_parser("trace",help="逐项核验来源、变化、观察和独立证据")
+    trace.add_argument("--id",required=True)
+    trace.add_argument("--owner")
+    trace.add_argument("--sync",action="store_true")
+    trace.add_argument("--file",type=Path)
+    cmds.add_parser("recover-scope").add_argument("--transaction",required=True)
     p.add_argument("--controls", action="store_true", help="冻结宿主提供的任务核验条件")
     for name in ("budget","receive","audit"):
         op = cmds.add_parser(name)
@@ -73,7 +79,7 @@ def parser():
         if name == "receive":
             op.add_argument("--actor",required=True)
     p.add_argument("--builder", required=True)
-    p.add_argument("--accept", required=True, action="append", help="每个独立验收项重复一次")
+    p.add_argument("--accept", action="append", help="每个独立验收项重复一次")
     p.add_argument("--source", default="首次任务要求")
     p.add_argument("--counterexample")
     p.add_argument("--stage", help="跨任务共享的阶段名称")
@@ -159,7 +165,7 @@ def parser():
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
     cmds.add_parser("render").add_argument("--check", action="store_true")
     cmds.add_parser("kb-check").add_argument("--request", type=Path, required=True)
-    for name in ("budget","receive","audit","route", "start", "continue", "gate", "resume", "note", "record", "observe", "amend", "handoff", "finish", "kb-check"):
+    for name in ("budget","receive","audit","trace","route", "start", "continue", "gate", "resume", "note", "record", "observe", "amend", "handoff", "finish", "kb-check"):
         cmds.choices[name].add_argument(
             "--global-skill",
             action="append",
@@ -212,20 +218,27 @@ def main(args):
     config = dict(config, **view["machine"])
     if cmd == "rules":
         return view
-    from tools import manual_continuation as manual
+    from tools import manual_continuation as manual, scope_transaction as tx
+    if cmd == "recover-scope":
+        with board.locked(project):
+            require(not manual.pending(project),"manual_recovery_required")
+            require(not safe(project,".sge-adoption/lock").exists(),"installation_incomplete")
+            return tx.recover(project,args.transaction)
+    require(not tx.pending(project),"scope_recovery_required")
     if cmd == "continue":
         require(args.manual == bool(args.preview or args.apply or args.recover), "manual_mode_required")
         if args.recover:
             with board.locked(project):
                 return manual.recover(project,args)
     require(not manual.pending(project), "manual_recovery_required")
-    reading = cmd in ("check","overview","resume","gate") or getattr(args,"preview",False)
+    reading = cmd in ("check","overview","resume","gate","handoff") or getattr(args,"preview",False)
     if reading:
         require(not safe(project,"Dashboard/.session-lock").exists(), "registry_busy")
         table = safe(project,"Dashboard/Sessions.md")
         table_bytes = table.read_bytes()
-    if cmd in ("register","start","stage","cancel","continue","record","observe","amend","note","finish") and not getattr(args,"preview",False):
+    if cmd in ("register","start","stage","cancel","continue","trace","record","observe","amend","note","finish") and not getattr(args,"preview",False):
         with board.locked(project):
+            require(not tx.pending(project),"scope_recovery_required")
             require(not manual.pending(project), "manual_recovery_required")
             require(not safe(project, ".sge-adoption/lock").exists(), "installation_incomplete")
             require(customization.runtime(SOURCE,project,load(SOURCE/".sge/project.json"),args) == view, "rules_changed")
@@ -234,10 +247,13 @@ def main(args):
         result = dispatch(args, project, config, mode)
     if reading:
         require(table.read_bytes() == table_bytes and not safe(project,"Dashboard/.session-lock").exists()
-                and not manual.pending(project), "registry_changed")
-    if cmd in ("budget","receive","audit","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
+                and not tx.pending(project) and not manual.pending(project), "registry_changed")
+    if cmd in ("budget","receive","audit","trace","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
+    if cmd in ("route", "register", "start", "resume", "amend", "trace", "record", "finish"):
+        from tools import scope
+        result["intent_check"] = scope.guidance(cmd, args, result)
     return result
 
 
@@ -322,6 +338,12 @@ def dispatch(args, project, config, mode):
             note="按任务证据收尾。旧签名仅供 verify-history 按需查验。",
         )
     if cmd in ("route", "start"):
+        if cmd=="start" and not args.accept:
+            if args.id:
+                original=load(safe(board.batch(project,args.id),"registration.json"))
+                args.accept=original["criteria"]
+            else:
+                args.accept=[args.goal]
         result = routing.route(
             project,
             SOURCE,

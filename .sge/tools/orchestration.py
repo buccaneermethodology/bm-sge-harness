@@ -159,7 +159,7 @@ def candidate(project, record, state, delta):
     return dict(tree=digest(encoded([stat.st_dev, stat.st_ino, project.name])),
                 base=record["baseline"]["head"], revision=digest(encoded(delta)),
                 scope=digest(encoded([record, [e for e in state["events"] if e["kind"] == "amend"
-                                              or e.get("payload", {}).get("kind") == "facts"]])))
+                                              or e.get("revision") or e.get("payload", {}).get("kind") == "facts"]])))
 
 
 def obligations(text):

@@ -30,4 +30,8 @@ python3 .sge/sge.py start --work repair --builder developer --goal '修复导出
 - 涉及产品源码先[核对仓库归属](.sge/ADOPTION.md#产品源码放在哪里)。从所属仓库根到目标目录逐级阅读适用的 `AGENTS.md`，核对每层优先的非空 `AGENTS.override.md`、累计长度和产品规范。跨仓分别核对差异和受测版本。与项目规则确有冲突时说明具体影响，仅暂停受影响的操作。
 
 [人机协作](kb/docs/strategy/Strategy_Human_AI_Development.md) · [交付策略](kb/docs/strategy/Strategy_Capability_Delivery.md) · [命令](.sge/REFERENCE.md) · [技能来源](.sge/INSTALL.md)
+## 从原题核对每一项
+
+先核用户原始目标和明确指定的附件，主动读页段、图示与例外，按[逐项核验](.sge/SCOPE.md)双向核对能分别失败的场景、角色、预期、反例与证据。原件和授权由受信宿主或获准保管人核对，原意缺失先记事实与交接，不自行缩小。通过 trace 记录版本、变更、实测方法和独验。测试数量、指定目录、禁止外发和 local 都不能代替目标范围。读原意、准备输入、验收和关键变更时，逐句复述完整要求，反查每个能单独失败的动作是否有对应输入、预期、反例与证据。文案和行为可分别失败，句号不能截断后文。工具未提示也要做这一步。确认整段仅一个可逆行为才沿用单条记录。独验方先读原件自行列项，再核同一候选和遗漏。
+
 <!-- BM-SGE:END -->
