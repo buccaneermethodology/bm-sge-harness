@@ -71,7 +71,7 @@ INSTRUCTION = re.compile(
     r"实现|落实|依据|参考|按(?!钮)照?|根据|遵循|对照|参照|执行|详见|核验|"
     r"\b(?:implement|follow|apply|according to|as described in|refer to)\b", re.I)
 NEGATED = re.compile(
-    r"(?:无需|不必|不用|不要|不需要|不再|不)(?:参考|涉及|依据|按|使用|读取|查看|适用|处理|阅读)|"
+    r"(?:无需|不必|不用|不要|不需要|不再|不)(?:参考|涉及|依据|按|使用|读取|查看|看|适用|处理|阅读)|"
     r"(?:没有|无|未提供|不要求)(?:任何)?(?=附件|附图|随附|需求书)|"
     r"\b(?:no|without|(?<!not )ignore|do not (?:use|consult|read))\s+(?:the\s+)?", re.I)
 EXAMPLE = re.compile(
@@ -119,7 +119,7 @@ def display_only(part):
                 break
         else:
             rename = RENAME.fullmatch(part.strip())
-            return bool(rename and not multiple(part) and not SOURCE.search(rename["new"]))
+            return bool(rename and not SEPARATORS.search(rename["new"]) and not multiple(part))
     shape = "".join(tokens)
     if not values:
         return False
@@ -130,14 +130,22 @@ def display_only(part):
             and len(values) <= 2 and shape.count("V") <= 2)
 
 
+# 交付物的存在性检查、写入目的地或单处校对不等同于引用该文件中的要求。
+# 整段只能包含一条此类操作，另一个来源或后续动作仍然需要核查。
+TEXT_PATH = r"[\w./\\-]+\.(?:md|csv|txt)"
+ARTIFACT = re.compile(
+    rf"(?:(?:正文|产物|交付物|文件|报告|输出)\s*{TEXT_PATH}\s*(?:可读|存在|非空)|"
+    rf"(?:请|将|把)*(?:结果|报告|内容|正文|文件)?\s*(?:保存|写入|输出到|导出为|save to)(?:为|到)?\s*{TEXT_PATH}|"
+    rf"(?:请)?(?:修改|修正|修订|修复|更正|调整)\s*{TEXT_PATH}\s*(?:中)?的?(?:错字|错别字|标点|空格))", re.I)
+
+
 def references(part):
     """排除仅明确否定或举例的来源。多个来源逐个判断。"""
+    if (ARTIFACT.fullmatch(part.strip()) and not INSTRUCTION.search(part)
+            and not BINDING.search(part) and len(SOURCE.findall(part)) == 1):
+        return False
     for number, match in enumerate(SOURCE.finditer(part)):
         before = part[:match.start()]
-        if (match.group().lower() in {".md",".csv",".txt"} and not INSTRUCTION.search(part)
-                and not BINDING.search(part) and re.search(
-                    r"保存|写入|输出到|导出为|save to|错字|错别字|标点|空格",part,re.I)):
-            continue
         negative = NEGATED.search(part)
         if (negative and negative.end() <= match.start()
                 and (number == 0 or not re.search(r"但|仍|并|另|\bbut\b", before[negative.end():], re.I))
@@ -148,6 +156,32 @@ def references(part):
                 and not re.search(r"另|但是|仍须|仍要|\bbut\b", part, re.I)):
             continue
         return True
+    return False
+
+
+# 先在字面值之外找并列的动作。只统计有谓语的分段，不能把背景长度、
+# 引号里的并列文字或同一个“禁止显示”当成两项。句号也不结束义务的累计。
+SEPARATORS = re.compile(CLAUSE.pattern + r"|、|并且?|同时|以及|另需|还要|且|\b(?:and|also|then)\b", re.I)
+
+
+def coordinated_actions(text):
+    masked = QUOTED.sub("“值”", text)
+    # 明确追加在展示变更前后的要求可用未知动词，不依赖操作词表。
+    # 引号内的连接词已经遮蔽，单一名称不会被拆开。
+    joined = re.split(r"并且?|同时|以及|另需|还要|\b(?:and|also|then)\b", masked, flags=re.I)
+    clauses = [c.strip(" ,;。、\n") for c in joined if c.strip(" ,;。、\n")]
+    if len(clauses) > 1 and any(display_only(c) for c in clauses):
+        return True
+    found = False
+    for clause in SEPARATORS.split(masked):
+        part = clause.strip()
+        if not part:
+            continue
+        if not (CONTROL.search(part) or MODAL.search(part) or EDIT.search(part)):
+            continue
+        if found:
+            return True
+        found = True
     return False
 
 
@@ -176,6 +210,8 @@ def signal(*texts):
         if not raw:
             continue
         text = unicodedata.normalize("NFKC", html.unescape(raw)).replace("\u200b","")
+        if coordinated_actions(text):
+            return True
         if display_only(text.rstrip(".。! ")):
             continue
         if multiple(text):
@@ -184,6 +220,18 @@ def signal(*texts):
             if references(part) and not display_only(part):
                 return True
     return False
+
+
+def guidance(cmd, args, result):
+    """给执行者的操作提示，不改变已绑定的判断或授权。"""
+    if cmd in ("amend", "trace"):
+        return "关键变更后反查原话，逐句核对每个独立行为的输入、版本、反例和受影响证据。"
+    if cmd in ("record", "finish"):
+        return "验收前反查完整原话，逐项核实输入、预期、反例和证据。局部通过不能覆盖其他行为。"
+    required = (signal(args.goal) if cmd == "route" else
+                (result.get("boundary") or {}).get("mode") == "unknown")
+    return ("逐句核对原意，每个独立行为分别准备输入、预期和反例。"
+            + ("核对原件，缺证保留进行中。" if required else "确认全文只有一个行为才用单条记录。"))
 
 
 def host(root, sid):

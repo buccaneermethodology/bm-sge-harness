@@ -124,6 +124,42 @@ class Scope(unittest.TestCase):
                 self.assertFalse(signal(goal))
                 self.assertTrue(signal(goal,"另按附件执行"))
 
+    def test_output_path_and_input_reference(self):
+        from tools.scope import signal
+        for path in ("docs/报告.md", "out/log.txt", "list.csv"):
+            for check in ("正文 "+path+" 可读", "将结果保存为"+path, "请修订 "+path+" 中的错字"):
+                self.assertFalse(signal(check), check)
+                self.assertTrue(signal(check+"并依据材料.pdf执行"))
+                self.assertTrue(signal(check, "按"+path+"实施"))
+            self.assertTrue(signal("保存"+path+"中规定的数据"))
+            self.assertTrue(signal("输出到"+path+"并遵循另一份说明.md"))
+            self.assertTrue(signal("依据"+path+"调整标点"))
+
+    def test_display_with_independent_action(self):
+        from tools.scope import signal
+        for old, new in (("附件入口", "入口"), ("入口", "附件入口")):
+            for change in ("将按钮标题由"+old+"调整为"+new, "把“"+old+"”改成“"+new+"”"):
+                self.assertFalse(signal(change), change)
+                self.assertTrue(signal(change+"并清空缓存"))
+                self.assertTrue(signal("记录日志并"+change))
+                for sep in ("并", "，并", "。", "; ", "、", "\n"):
+                    for action in ("禁用分享", "隐藏原文", "禁止打印", "调整字号"):
+                        self.assertTrue(signal(change+sep+action))
+                        self.assertTrue(signal(action+sep+change))
+                    self.assertTrue(signal("访客禁止打印"+sep+"禁用分享"))
+        self.assertFalse(signal("把提示文字改为“保存并显示”"))
+
+    def test_full_text_guidance(self):
+        goal="修改标题"
+        self.assertIn("全文", self.cli("route","--work","implementation","--goal",goal)["intent_check"])
+        reply=self.cli("start","--goal",goal,"--builder","author","--work","implementation")
+        self.assertIn("独立行为", reply["intent_check"])
+        self.assertIn("原意", self.cli("resume",*ID)["intent_check"])
+        self.src.write_text("title='new'")
+        self.ev.write_text("标题已修改")
+        self.capture()
+        self.assertIn("完整原话",self.cli("finish",*ID)["intent_check"])
+
     def test_default_attached_name(self):
         self.args=["start","--goal","实现规则.pdf中规定的要求","--builder","author","--work","implementation"]
         self.begin()

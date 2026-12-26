@@ -252,6 +252,9 @@ def main(args):
     if cmd in ("budget","receive","audit","trace","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
+    if cmd in ("route", "register", "start", "resume", "amend", "trace", "record", "finish"):
+        from tools import scope
+        result["intent_check"] = scope.guidance(cmd, args, result)
     return result
 
 
@@ -368,8 +371,6 @@ def dispatch(args, project, config, mode):
         result["skill_sources"] = {name: identities[name] for name in result["skills"]}
         result["clauses"] = orchestration.clauses(result, shared)
         if cmd == "route":
-            from tools import scope
-            result["intent_check"] = "核对原件与独立失败项，缺证保留进行中" if scope.signal(args.goal) else "反查原意，单行为可内嵌"
             return dict(result, entries=routing.entries(result, shared))
         result["source_snapshot"] = identities
         return lifecycle.start(project, shared, SOURCE, args, result)
