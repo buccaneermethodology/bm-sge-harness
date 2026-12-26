@@ -208,6 +208,13 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
     if not apply or reasons or not changes:
         return report
 
+    from . import portability
+    entries = {f"{ad.SKILLS}/{name}/SKILL.md" for name in skills.BUNDLED}
+    full = entries <= incoming.keys()
+    require(full or ".sge/tools/portability.py" not in incoming, "升级包缺少必需能力")
+    source_pins = portability.pins(prior[ad.LOCK].data) if entries <= prior.keys() else None
+    destination_pins = portability.pins(incoming[ad.LOCK].data) if full else None
+
     def validate(expected):
         verify_rules(False)
         for name, item in expected.items():
@@ -225,6 +232,11 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
             return
         after = before | {n: item for n, (_, item) in changes.items()}
         validate(after)
+        if destination_pins:
+            report["portability"] = portability.verify(
+                target,"upgrade" if source_pins else "install",source_pins,destination_pins)
+        else:
+            report["portability"] = dict(status="legacy",complete=False,may_publish=False)
         require(check() is not False, "离线自检失败")
         validate(after)
         verify_rules(True)

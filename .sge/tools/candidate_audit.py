@@ -30,7 +30,7 @@ def _path(name):
 def _git(root, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
-                           "-c", "core.hooksPath=/dev/null", *args], cwd=root, env=env,
+                           *args], cwd=root, env=env,
                           check=True, capture_output=True, timeout=30).stdout.decode("utf8")
 
 

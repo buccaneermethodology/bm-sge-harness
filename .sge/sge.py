@@ -12,7 +12,7 @@ import sys
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
-from tools import board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
+from tools import portability, board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
 from tools import orchestration, journal, inventory, customization  # noqa: E402
 from tools.common import call, load, safe, require, review_mode, script  # noqa: E402
 
@@ -64,6 +64,12 @@ def parser():
     cancel = cmds.add_parser("cancel")
     for key in ("id","reason","source"):
         cancel.add_argument("--"+key, required=True)
+    p.add_argument("--controls", action="store_true", help="冻结宿主提供的任务核验条件")
+    for name in ("budget","receive","audit"):
+        op = cmds.add_parser(name)
+        op.add_argument("--id",required=True)
+        if name == "receive":
+            op.add_argument("--actor",required=True)
     p.add_argument("--builder", required=True)
     p.add_argument("--accept", required=True, action="append", help="每个独立验收项重复一次")
     p.add_argument("--source", default="首次任务要求")
@@ -139,7 +145,7 @@ def parser():
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
     cmds.add_parser("render").add_argument("--check", action="store_true")
     cmds.add_parser("kb-check").add_argument("--request", type=Path, required=True)
-    for name in ("route", "start", "continue", "gate", "resume", "note", "record", "observe", "amend", "handoff", "finish", "kb-check"):
+    for name in ("budget","receive","audit","route", "start", "continue", "gate", "resume", "note", "record", "observe", "amend", "handoff", "finish", "kb-check"):
         cmds.choices[name].add_argument(
             "--global-skill",
             action="append",
@@ -195,7 +201,7 @@ def main(args):
             result = dispatch(args, project, config, mode)
     else:
         result = dispatch(args, project, config, mode)
-    if cmd in ("register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
+    if cmd in ("budget","receive","audit","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
     return result
@@ -257,6 +263,7 @@ def dispatch(args, project, config, mode):
             subprocess.run(["git", "init", "-q", "--template="], cwd=project, check=True)
         return dict(
             ready=True,
+            portability=portability.verify(SOURCE,"install"),
             strategy=knowledge.adoption_status(project),
             version=config["version"],
             skills={k: str(v) for k, v in shared.items()},
@@ -291,6 +298,7 @@ def dispatch(args, project, config, mode):
         result["clauses"] = orchestration.clauses(result, shared)
         if cmd == "route":
             return dict(result, entries=routing.entries(result, shared))
+        result["source_snapshot"] = identities
         return lifecycle.start(project, shared, SOURCE, args, result)
     if cmd in ("check", "finish"):
         knowledge.render(project, check=True)

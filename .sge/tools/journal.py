@@ -254,6 +254,9 @@ def append(root, dest, record, args, state):
     if args.command == "record":
         event["sha256"] = evidence(dest, args.evidence)
         event["candidate"] = digest(encoded(changes.task_delta(root, record)))
+        if "controls" in record:
+            from datetime import datetime, timezone
+            event["time"] = datetime.now(timezone.utc).isoformat()
         if args.outcome == "passed" and state["items"].get(args.item, {}).get("external"):
             event["authority"] = authority(dest, record, state["items"], args.item)
     if args.command == "amend":

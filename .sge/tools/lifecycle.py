@@ -4,7 +4,7 @@ import fnmatch
 import json
 import re
 from pathlib import Path
-from . import orchestration, board, changes, reviews, routing, review_cards, journal
+from . import controls, orchestration, board, changes, reviews, routing, review_cards, journal
 from .common import digest, encoded, load, require, safe, script, write
 
 
@@ -148,6 +148,8 @@ def start(project, skills, source, args, route):
     rec["plan"] = journal.initial(args, route, rec["baseline"])
     if rec["plan"]["predecessor"]:
         require(not changes.paths(project, rec["baseline"]["head"]), "clean_handoff_base_required")
+    if args.controls:
+        rec["controls"] = controls.freeze(project,rec)
     items = journal.scope(rec)
     if not args.id:
         info = board.reserve(project,skills,source,lines,rows,tracks,args)
@@ -162,7 +164,8 @@ def start(project, skills, source, args, route):
     require(rows[sid][1][3] == "doing", "registration_readback_failed")
     initial = journal.read(board.batch(project,sid), rec)
     current = orchestration.candidate(project, rec, initial, {})
-    assessment = orchestration.snapshot(rec, initial, current, "start")
+    assessment = orchestration.snapshot(rec, initial, current, "start",
+                                         adapters=controls.adapters(project,rec,current))
     return dict(id=sid, route=route, assessment=assessment, entries=routing.entries(route, skills), requirements=items,
                 batch=str(board.batch(project, sid).relative_to(project)),
                 existing_changes=sorted(rec["baseline"]["existing"]),
@@ -284,7 +287,8 @@ def completion(dest, rec, state, candidate, kb, tree=None):
     for e in state["events"]:
         if e["kind"] == "observe" and e["verified"]:
             require(journal.trusted_receipt(root,e), "independent_origin_unverified")
-    report = orchestration.snapshot(rec, state, current, "finish")
+    report = orchestration.snapshot(rec, state, current, "finish",
+                                    adapters=controls.adapters(root,rec,current))
     require(report["policy"] != "冲突待定", "review_policy_conflict")
     require(report.get("review", {}).get("status") == "clear", "review_pending")
     require(not report["required_checks_pending"], "required_check_pending")
@@ -329,6 +333,8 @@ def active(project, source, skills, config, args, identities):
     route = rec["route"]
     args.task_work = route["work"]
     recorded = route.get("skill_sources", {})
+    if route.get("source_snapshot") is not None:
+        require(route["source_snapshot"] == identities, "source_snapshot_drift")
     requested = {k for k, v in recorded.items() if v["source"] == "global"}
     require(requested == set(args.global_skill),
             "task_skill_selection_mismatch: " + ", ".join(sorted(requested)))
@@ -348,11 +354,22 @@ def active(project, source, skills, config, args, identities):
     state, final = verify_pages(dest, rec, row)
     delta = changes.task_delta(project, rec)
     risks = [p for p in delta if changes.protected(p) or subject(p, config["high_risk_paths"])]
+    if args.command in ("budget","receive","audit"):
+        require(row[3]=="doing" and "controls" in rec,"inactive_or_unbound_controls")
+        if args.command == "receive":
+            return controls.receive(project,rec,args.actor)
+        if args.command == "audit":
+            return controls.audit(project,rec,state)
+        import sys
+        from .common import unique
+        return controls.process(project,rec,orchestration.candidate(project,rec,state,delta),
+                                json.load(sys.stdin,object_pairs_hook=unique))
+
     def assess(state):
         current = orchestration.candidate(project, rec, state, delta)
         checked = [dict(e,verified=journal.trusted_receipt(project,e))
                    if e["kind"]=="observe" and e["verified"] else e for e in state["events"]]
-        report = orchestration.snapshot(rec, dict(state, events=checked), current, args.command, risks)
+        report = orchestration.snapshot(rec, dict(state, events=checked), current, args.command, risks, controls.adapters(project,rec,current))
         report["results"] = digest(encoded([e for e in checked if e["kind"]=="record"]))
         dynamic = [k for k in routing.SPECIALISTS.values() if k in state["items"] and k not in route["skills"]]
         if dynamic:

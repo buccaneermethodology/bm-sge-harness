@@ -125,3 +125,24 @@ def evaluate(context, *, root, global_skills=(), previous=None, extraction=None,
         return out
     check("A30", "unknown", "来源未核实，暂停使用清单")
     return out
+
+
+def pins(data):
+    """从写入前的来源包或备份中的锁提取目标，不能改用安装后现场。"""
+    import json
+    from .common import unique, require
+    value = json.loads(data, object_pairs_hook=unique)
+    require(skills._digest(value) in skills._TRUSTED_LOCKS, "untrusted_destination_lock")
+    entries = {k:dict(source="project", version=v["tag"], tree_sha256=v["tree_sha256"],
+                      commit=v["commit"]) for k,v in value["skills"].items()}
+    require(_snapshot(entries), "incomplete_destination_lock")
+    return entries
+
+
+def verify(root, event, previous=None, target=None):
+    from .common import require
+    status = evaluate(dict(version=1, event=event, work="install"),root=root,
+                      previous=previous,target=target)
+    require(status["sources"] and not any(c["blocks"] for c in status["checks"]),
+            "portable_sources_mismatch")
+    return status

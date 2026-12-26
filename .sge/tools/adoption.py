@@ -641,8 +641,36 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
             kept.append(customization.FILE)
         verify_owner = boundary(target, base, changes, conflicts, warnings, doc_limit, rollback=rollback)
 
+        from . import portability
+        result = {}
+        expected = prior = None
+        if apply and not conflicts:
+            now = _read(target, LOCK)
+            # 回退的目标取自事务前镜像，非回退取自独立来源目录。
+            desired = (changes[LOCK][1] if LOCK in changes else now) if rollback else _read(source, LOCK)
+            # 事务的目标清单已在写前生成。老包可能只带四项，恢复时只证明原有文件。
+            entries = {f"{SKILLS}/{name}/SKILL.md" for name in skills.BUNDLED}
+            if entries <= base.keys():
+                if not desired or _hash(desired.data) != base[LOCK]:
+                    raise ValueError("目标锁与写前清单不一致")
+                expected = portability.pins(desired.data)
+                if now and entries <= previous["base"].keys():
+                    prior = portability.pins(now.data)
+            elif desired:
+                result.update(status="legacy", complete=False, may_publish=False,
+                              note="旧包仅核对实际受管内容，未确认完整能力")
+
         def verify(done):
             verify_owner(done)
+            if done and result.get("status") == "legacy":
+                for name, checksum in base.items():
+                    if name == LOCK or is_bundle(name):
+                        actual = _read(target, name)
+                        if not actual or _hash(actual.data) != checksum:
+                            raise ValueError("旧包恢复与目标清单不符")
+            if done and expected:
+                event = ("rollback" if rollback else "upgrade") if prior else "install"
+                result.update(portability.verify(target,event,prior,expected))
             verify_rules(done)
 
         pending = bool(changes or base != previous["base"] or rollback)
@@ -656,6 +684,7 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
         return {
             "warnings": warnings,
             "effective_rules": view,
+            "portability": result,
             "action": "rollback" if rollback else "upgrade" if upgrade else "adopt",
             "applied": applied,
             "changes": sorted(changes),

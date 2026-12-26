@@ -139,7 +139,7 @@ def snapshot(record, state, current, event, risks=(), adapters=None):
     if inherited:
         facts.update({k: True for k,v in inherited["packet"].get("risk_facts", {"unknown": True}).items() if v})
     history, triggers, corrections = [], [], []
-    modules = set()
+    modules = set(record.get("controls",{}).get("modules",[]))
     design = {}
     for i, e in enumerate(state["events"], 1):
         if e["kind"] == "amend":
