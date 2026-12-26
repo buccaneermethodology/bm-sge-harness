@@ -515,6 +515,8 @@ def _verify_backup(target, revision, changes):
 
 def _commit(target, head, previous, base, changes, rollback, *, verify=None):
     store = _path(target, STORE)
+    if any(_path(target, n).exists() for n in ("Dashboard/.session-lock","Dashboard/.manual-transaction")):
+        raise ValueError("看板写入或恢复尚未完成")
     if head is None:
         store.mkdir(mode=0o700)
         _write(store / ".gitignore", File(b"*\n", 0o600))
@@ -527,6 +529,8 @@ def _commit(target, head, previous, base, changes, rollback, *, verify=None):
     revision = None
     try:
         _check_store(target)
+        if any(_path(target, n).exists() for n in ("Dashboard/.session-lock","Dashboard/.manual-transaction")):
+            raise ValueError("看板写入或恢复尚未完成")
         if _read(target, STORE + "/HEAD") != head:
             raise ValueError("基线已改变，请重新预览")
         parents = {
@@ -571,6 +575,11 @@ def _commit(target, head, previous, base, changes, rollback, *, verify=None):
         _write(store / "HEAD", pointer)
         if _read(target, STORE + "/HEAD") != pointer:
             raise ValueError("写入后未能核对备份指针")
+        # 即使回退到同一版本也换代，过期预览和复核不可重新生效。
+        token = File(uuid.uuid4().hex.encode(), 0o600)
+        _write(store/"generation", token)
+        if _read(target, STORE+"/generation") != token:
+            raise ValueError("安装代次读回不符")
         return revision
     except BaseException as exc:
         # 替换可能已经生效后才报错。仅撤销本次写入，不能把并发编辑覆盖回旧版。

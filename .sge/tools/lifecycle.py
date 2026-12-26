@@ -4,7 +4,7 @@ import fnmatch
 import json
 import re
 from pathlib import Path
-from . import manual_continuation as manual
+from . import manual_continuation as manual, history
 from . import controls, orchestration, board, changes, reviews, routing, review_cards, journal
 from .common import digest, encoded, load, require, safe, script, write
 
@@ -231,7 +231,7 @@ def start(project, skills, source, args, route):
         require(args.stage in stages and sid in stages[args.stage]["members"], "not_stage_member")
     rec = dict(id=sid, track=args.track, goal=args.goal, accept="\n".join(args.accept),
                builder=args.builder, contract=args.contract, scope=args.scope, protocol="proportional",
-               rules=rule_hash(source), route=route, baseline=changes.baseline(project))
+               rules=rule_hash(source), route=route, baseline=changes.baseline(project), policy=history.policy(project))
     validate_contract(project, skills, rec)
     if "intake" in route:
         route["agreement"] = dict(behavior=args.goal, entry=args.contract, expected=args.accept,
@@ -514,7 +514,7 @@ def active(project, source, skills, config, args, identities):
         require(row[3] == "doing", "inactive_task")
         report = assess(state)
         require("gates" in report, "legacy_review_unknown")
-        require(rec["rules"] == rule_hash(source), "rules_changed")
+        history.authorize_active(project, source, rec, state, delta, args.command)
         validate_contract(project, skills, rec)
         phase = args.phase
         ready = {"semantic":report["can_finalize"],"admission":report["can_implement"],
@@ -528,7 +528,12 @@ def active(project, source, skills, config, args, identities):
         require(ready[phase], "review_pending: "+phase)
         return dict(id=sid, phase=phase, assessment=report, may_publish=False)
     if args.command == "resume":
-        return dict(id=sid, pending=state["pending"], next=row[6], assessment=assess(state),
+        verdict = {}
+        if final:
+            host = history.host_data(project)
+            verdict = history.verify(project,source,skills,config,rows,sid,host,history.check_install(project,host),
+                                     state,final,rec,row,dest)
+        return dict(id=sid, verification=verdict, global_verified=False, pending=state["pending"], next=row[6], assessment=assess(state),
                     continuation=(dict(time=rec["continued_at"], actor=rec["builder"], historical_start=None,
                                        review_id=manual.receipt(project, rec, state)) if continued else None),
                     additions=[e for e in state["events"] if e["kind"] == "amend"],
@@ -545,7 +550,8 @@ def active(project, source, skills, config, args, identities):
         if "facts" in report:
             packet.update(risk_facts=report["facts"], candidate=report["candidate"])
         return dict(packet=packet, assessment=report, sha256=digest(encoded(packet)), may_publish=False)
-    require(rec["rules"] == rule_hash(source), "rules_changed: use trusted baseline")
+    if args.command not in ("note","amend") and not (args.command == "record" and args.outcome != "passed"):
+        history.authorize_active(project, source, rec, state, delta, args.command)
     if args.command in ("note", "amend", "record", "observe"):
         if args.command == "record" and args.outcome == "passed" and "intake" in route:
             report = assess(state)
@@ -571,6 +577,7 @@ def active(project, source, skills, config, args, identities):
     kb = limits(project, config, rec, actual, args.kb, state)
     state = journal.read(dest, rec, final=True)
     journal.validate_targets(project, dest, rec, state)
+    gaps = history.local(project, source, skills, config, sid, rows, actual)
     final = completion(dest, rec, state, actual, kb)
     if continued:
         manual.close(project, rec, state)
@@ -583,7 +590,8 @@ def active(project, source, skills, config, args, identities):
         board.update(project, lines, rows, sid, True, "", journal.pointer(rec, state, True))
     _, rows, _ = board.read(project, skills, source)
     verify_pages(dest, rec, rows[sid][1])
-    return dict(id=sid, status="done", candidate=actual, kb=kb,
+    return dict(id=sid, status="done", candidate=actual, kb=kb, requested_scope="task",
+                global_verified=False,global_status="blocked" if gaps else "not_checked",global_blockers=gaps,
                 independent_review=final["independent_review"], assessment=final.get("assessment", {"status":"历史记录不足"}),
                 may_publish=False)
 
@@ -611,8 +619,19 @@ def check(project, source, skills, config, base, ci=False):
     require(
         ref, "initial_baseline_required: review and commit initial files before checking changes"
     )
+    changes.git(project, "merge-base","--is-ancestor",ref,"HEAD")
+    host = history.host_data(project)
+    upgrades = history.check_install(project,host)
+    layers = history.layers(project,ref)
     actual = changes.paths(project, ref)
-    owners = {}
+    inspected = actual.union(*(set(v) for v in layers.values()))
+    owners = {name:"trusted_upgrade" for name in upgrades if name in actual}
+    decisions, blockers, excluded = {}, {}, {}
+    global_gaps = {}
+    included = {}
+    head = changes.head(project)
+    index = digest(changes.git(project,"ls-files","--stage","-z"))
+    snapshot = {path:changes.identity(project,path) for path in sorted(inspected)}
     pending = []
     completed = []
     old = {}
@@ -627,17 +646,20 @@ def check(project, source, skills, config, base, ci=False):
                 if r.startswith("| S-")
             }
             require(old.keys() <= rows.keys(), "removed_registration")
-    for sid, (_, row) in rows.items():
+    def evaluate(sid,row):
         dest, record = record_for(project, sid, row)
         prefix = changes.BATCH + "Goal-" + sid + "/"
         touched = any(p.startswith(prefix) for p in actual) or sid not in old
+        related = any(p in inspected for p in (record.get("baseline") or {}).get("existing",{}))
+        included[sid] = "任务发生变化" if touched else "候选关联" if related else "全局历史核验"
+        decisions[sid] = dict(state=row[3],history="unverified",current="not_completed",may_publish=False)
         if sid in old:
             prior = [v.strip() for v in old[sid].strip("|").split("|")]
             require(prior[1] == row[1] and (prior[3] not in {"done","cancelled"} or prior == row),
                     "history_regression: "+sid)
             for path in actual:
                 if path.startswith(prefix) and (path.rsplit("/",1)[-1] in
-                        {"start.json","registration.json","cancel.json","completion.json","plan.json"}
+                        {"start.json","registration.json","cancel.json","completion.json","plan.json","accession.json"}
                         or "/events/" in path):
                     require(not changes.git(project,"ls-tree","-z",ref,"--",":(literal)"+path),
                             "history_changed: "+path)
@@ -650,7 +672,7 @@ def check(project, source, skills, config, base, ci=False):
                                 and not (project/p).exists() for p in actual), "removed_original: "+sid)
             if row[3] == "doing":
                 manual_open.append(sid)
-            continue
+            return
         if record.get("stage_entry"):
             stage = stages.get(record["plan"]["stage"], {})
             require(stage.get("entry")==record["stage_entry"] and sid in stage["members"],"stage_drift")
@@ -659,58 +681,71 @@ def check(project, source, skills, config, base, ci=False):
                 verify_pages(dest,record,row)
             if touched or old.get(sid) != "| " + " | ".join(row) + " |":
                 pending.append(sid)
-            continue
+            return
         if "plan" not in record:
             require(not touched and old.get(sid) == "| " + " | ".join(row) + " |",
                     "legacy_history_changed: " + sid)
-            continue
+            return
         state, final = verify_pages(dest, record, row)
-        candidate = final["candidate"]
-        if touched:
-            journal.validate_targets(project, dest, record, state, historical=True)
-            require(record["rules"] == rule_hash(source), "rules_changed")
-            limits(project, config, record, candidate, final["kb"], state)
-            observed = changes.task_delta(project, record)
-            for path, value in candidate.items():
-                require(path in observed and observed[path] == value, "candidate_drift: " + path)
-            if record["contract"]:
-                script(
-                    project,
-                    skills[routing.CONTRACT] / "scripts/validate_contract_package.py",
-                    safe(project, record["contract"]),
-                )
-            for p, val in candidate.items():
-                if p in actual and val == changes.identity(project, p):
-                    require(p not in owners, "ownership_conflict: " + p)
-                    owners[p] = sid
+        verdict = history.verify(project,source,skills,config,rows,sid,host,upgrades,state,final,record,row,dest)
+        decisions[sid].update(verdict)
+        new = set(verdict["owned"]).intersection(actual)
+        collision = new.intersection(owners)
+        require(not collision, "ownership_conflict: "+str(sorted(collision)))
+        owners.update({path:sid for path in new})
         completed.append(sid)
-    require(not pending, "pending_tasks: " + ", ".join(pending))
+
+    for sid, (_, row) in rows.items():
+        try:
+            evaluate(sid,row)
+        except (ValueError, OSError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            reason = str(exc)
+            global_gaps[sid] = reason
+            decision = decisions.setdefault(sid,dict(state=row[3],may_publish=False))
+            decision.update(current="blocked",reason=reason)
+            if reason.startswith("current_"):
+                decision["history"] = "verified"
+            elif "missing_trusted" in reason:
+                decision["history"] = "unknown"
+            else:
+                decision["history"] = "failed"
+            if base and not ci and host and history.unrelated(host,"range",sid,snapshot,history.epoch(project,host)):
+                excluded[sid] = "已核与本区间无关，保留全局缺口"
+            else:
+                blockers[sid] = reason
+    for sid in pending:
+        blockers[sid] = "pending_tasks: "+sid
     for p in sorted(actual):
         if p == changes.SESSION:
             continue
         if p.startswith(changes.BATCH) and not changes.protected(p):
             require(p.split("/")[2] in {"Goal-" + x for x in rows}, "orphan: " + p)
             continue
-        require(
-            p in owners
-            or (
-                changes.light_edit(project, p, ref)
-                and not subject(p, config["high_risk_paths"] + config["knowledge_required_paths"])
-            ),
-            "untracked_work: " + p,
-        )
-    return dict(
-        status="verified",
-        mode="range" if base else "working_tree",
-        base=ref,
-        completed=completed, manual_open=manual_open, stages=stages, warnings=board.warnings(lines,rows),
-        ownership=owners,
-        inspected=sorted(actual),
-        claim="仅核对可见变化与机器任务证据，人工在办未验收，不构成独立验收或对外操作授权。",
-    )
+        if p not in owners and not (changes.light_edit(project,p,ref)
+                and not subject(p,config["high_risk_paths"] + config["knowledge_required_paths"])):
+            blockers[p] = "untracked_work: "+p
+    for p in layers["intermediate_protected"]:
+        if p not in actual and p not in owners:
+            blockers[p] = "intermediate_protected_change: "+p
+    require(head == changes.head(project) and index == digest(changes.git(project,"ls-files","--stage","-z"))
+            and actual == changes.paths(project,ref)
+            and snapshot == {path:changes.identity(project,path) for path in inspected}
+            and host == history.host_data(project), "verification_input_changed")
+    global_gaps.update(blockers)
+    scoped = bool(base and not ci)
+    return dict(status="blocked" if blockers else "range_verified" if scoped else "verified",
+                requested_scope="ci" if ci else "range" if scoped else "global",
+                mode="range" if base else "working_tree",base=ref,head=head,layers=layers,
+                completed=completed,verified_tasks=completed,manual_open=manual_open,stages=stages,
+                warnings=board.warnings(lines,rows),ownership=owners,inspected=sorted(inspected),
+                per_task=decisions,blockers=blockers,global_blockers=global_gaps,
+                global_status="blocked" if global_gaps else "not_requested" if scoped else "verified",
+                global_verified=not scoped and not global_gaps,may_publish=False,
+                included=included,excluded=excluded,uncovered=["区间外的全局放行"] if scoped else [],
+                claim="仅覆盖所列机器证据和变更。人工在办未验收，独立验收和对外权限另判。")
 
 
-def overview(project, source, skills):
+def overview(project, source, skills, config):
     lines, rows, directions = board.read(project, skills, source)
     tracks = {key:{} for key in directions}
     errors = {}
@@ -722,7 +757,11 @@ def overview(project, source, skills):
             dest,rec = record_for(project,sid,row)
             task.update(goal=rec["goal"],machine_started=not rec.get("manual",False))
             if rec.get("plan"):
-                state,_ = verify_pages(dest,rec,row)
+                state,final = verify_pages(dest,rec,row)
+                if final:
+                    host = history.host_data(project)
+                    task["verification"] = history.verify(project,source,skills,config,rows,sid,host,
+                        history.check_install(project,host),state,final,rec,row,dest)
                 stage = rec["plan"].get("stage") or stage
                 task.update(pending=state["pending"],decisions=[e for e in state["events"] if e["kind"]=="amend"])
         except (ValueError,OSError,KeyError,TypeError,IndexError) as exc:
@@ -733,5 +772,5 @@ def overview(project, source, skills):
     except (ValueError,OSError,KeyError,TypeError) as exc:
         errors["stages"] = str(exc)
         stages = {}
-    return dict(tracks=tracks,directions=directions,stages=stages,errors=errors,
+    return dict(status="readback_only",global_verified=False,tracks=tracks,directions=directions,stages=stages,errors=errors,
                 warnings=board.warnings(lines,rows),decisions="Dashboard/Decisions.md",verified=False,may_publish=False)

@@ -201,6 +201,8 @@ def main(args):
         and target["protocol"] == "proportional",
         "strict_protocol_requires_its_own_admission",
     )
+    if cmd in ("check","continue","finish","record","gate","resume","overview","start"):
+        require(not safe(project, ".sge-adoption/lock").exists(), "installation_incomplete")
     if cmd == "customize":
         from tools.common import unique
         require(project == SOURCE and os.environ.get("CI", "").lower() != "true",
@@ -220,6 +222,7 @@ def main(args):
     if cmd in ("register","start","stage","cancel","continue","record","observe","amend","note","finish") and not getattr(args,"preview",False):
         with board.locked(project):
             require(not safe(project,manual.TX).exists(), "manual_recovery_required")
+            require(not safe(project, ".sge-adoption/lock").exists(), "installation_incomplete")
             require(customization.runtime(SOURCE,project,load(SOURCE/".sge/project.json"),args) == view, "rules_changed")
             result = dispatch(args, project, config, mode)
     else:
@@ -266,7 +269,7 @@ def dispatch(args, project, config, mode):
     if cmd in ("register","stage","cancel"):
         return board.manage(project,shared,SOURCE,args)
     if cmd == "overview":
-        return lifecycle.overview(project, SOURCE, shared)
+        return lifecycle.overview(project, SOURCE, shared, config)
     if cmd == "kb-check":
         require(not overrides or overrides == [routing.KB], "unexpected_global_skill")
         return knowledge.verify_delta(project, shared[routing.KB], args.request.resolve())
@@ -356,9 +359,21 @@ def dispatch(args, project, config, mode):
 
 if __name__ == "__main__":
     try:
-        result = main(parser().parse_args())
+        args = parser().parse_args()
+        result = main(args)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        sys.exit(1 if result.get("conflicts") or result.get("status")=="pending_independent_review" else 0)
+        if args.command == "check":
+            partial = args.base and not (args.ci or os.getenv("CI","").lower()=="true")
+            valid = (result.get("status") == ("range_verified" if partial else "verified")
+                     and result.get("global_verified") is (not partial) and not result.get("blockers"))
+        elif args.command == "overview":
+            valid = result.get("status") == "readback_only" and not result.get("errors")
+        elif args.command in ("finish","resume"):
+            valid = result.get("status") == ("done" if args.command=="finish" else "readback_only") or (
+                args.command == "resume" and ("open_tasks" in result or result.get("legacy")))
+        else:
+            valid = not result.get("conflicts") and result.get("status") != "pending_independent_review"
+        sys.exit(0 if valid else 1)
     except (
         ValueError,
         OSError,

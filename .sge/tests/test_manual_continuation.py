@@ -79,7 +79,7 @@ class Manual(unittest.TestCase):
         self.ev.write_text("内容已有变化")
         for args in [("resume",*SID),("check",),("check","--base","HEAD")]:
             self.cli(*args,fail="evidence_drift")
-        self.assertIn("S-001",self.cli("overview")["errors"])
+        self.assertIn("S-001",self.cli("overview",fail="errors")["errors"])
 
     def test_A2_reject_self_report(self):
         before = self.path.read_bytes()
