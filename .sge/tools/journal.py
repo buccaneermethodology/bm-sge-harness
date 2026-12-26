@@ -277,6 +277,11 @@ def append(root, dest, record, args, state):
         if args.accept and re.search(r"推送|对外发布|线上发布|\bgit push\b", args.accept, re.I):
             event["external"] = True
     apply(dest, record, state["items"], event, root)
+    if record.get("origin_kind") == "manual":
+        require(event["kind"] != "amend" or not (event["replaces"] or event["defer"]), "manual_scope_change_requires_review")
+        events = state["events"] + [event]
+        return dict(items=state["items"], events=events, head=digest(encoded(event)),
+                    pending={k:v for k,v in state["items"].items() if v["status"] != "passed"})
     folder = safe(dest, "events")
     folder.mkdir(exist_ok=True)
     with (folder / f"{len(state['events']) + 1:06d}.json").open("xb") as out:
@@ -324,7 +329,9 @@ def pointer(record, state, done):
         status += f" · 范围变更 {edits} 次，详见记录"
     if state["pending"]:
         status += " · 待办 " + "、".join(state["pending"])
-    if record["plan"].get("case_tracking"):
+    if record.get("origin_kind") == "manual":
+        status += " · 人工接续"
+    elif record["plan"].get("case_tracking"):
         status += " · " + record["registration"]["row"][7]
         if not done and any(v["status"] in ("failed","blocked") for v in state["pending"].values()):
             status += " · 有失败或受阻，查执行页"
@@ -338,7 +345,7 @@ def handover(record, state):
         return prefix + last["owner"] + " · " + last["next"]
     if state["pending"]:
         if record["plan"].get("case_tracking"):
-            if not state["events"]:
+            if not state["events"] and record.get("origin_kind") != "manual":
                 return prefix + html.unescape(record["registration"]["row"][6])
             key, item = next(iter(state["pending"].items()))
             cases = item.get("unresolved_cases")
@@ -387,13 +394,18 @@ def pages(record, state, final=None):
     intro = [f"# {record['id']} · {clean(record['goal'])}", "",
              f"主线 {clean(record['track'])} · 阶段 {clean(plan['stage'] or '单项任务')} · "
              f"实施 {clean(record['builder'])} · [登记](../../Sessions.md) · [跨任务决定](../../Decisions.md)"]
-    if plan.get("case_tracking"):
+    if record.get("origin_kind") == "manual":
+        intro = [line.replace("../../", "../../../") for line in intro]
+        intro += ["", "原开工时间未知。接续时间 "+clean(record["continued_at"])+" · [原登记](../README.md) · [接续原件](accession.json)"]
+    elif plan.get("case_tracking"):
         row = record["registration"]["row"]
         intro += ["", "首次登记范围及依赖 · "+row[7], "", "登记首步见本页末尾的首次登记。",
                   "", "仅按所列证据判断。外部操作、业务批准和独立复核须分别查证。"]
     if "legacy_start" in record:
         intro[-1] = intro[-1].replace("../../", "../../../")
     goal = ["## 目标和验收条件", "", "[开工原件](start.json) · " + clean(record["accept"])]
+    if record.get("origin_kind") == "manual":
+        goal[2] = "[接续原件](accession.json) · "+clean(record["accept"])
     if "legacy_start" in record:
         goal += ["", "沿用[旧登记](../start.json)与[旧记录](../README.md)，原签署不覆盖本次接续。"]
     if record.get("upgrade_head"):
@@ -405,7 +417,7 @@ def pages(record, state, final=None):
         goal += ["", f"**{key}** · {OUTCOME[v['status']]} · {LABEL[v['level']]} · {clean(v['owner'])} · {clean(v['source'])}",
                  "", clean(v["expected"]), "", "反例或限制为 " + clean(v["counterexample"] or "待补")]
     execution = ["## 实际执行、失败与复验", "",
-                 "开工基线 `" + (record["baseline"]["head"] or "未建立") + "`。下列动作来自任务规则。"]
+                 ("接续基线 `" if record.get("origin_kind") == "manual" else "开工基线 `") + (record["baseline"]["head"] or "未建立") + "`。下列动作来自任务规则。"]
     for key, action in sorted(record["route"]["actions"].items()):
         execution += ["", f"- `{key}` {clean(action)}"]
     execution += ["", "### 技能和已核对的动作", ""]

@@ -56,7 +56,7 @@ def read(root, skills, source, *, defer_validation=False):
         sid = row[0]
         require(sid not in rows and row[1] in tracks, f"invalid_registry: {sid} 第{i+1}行，核对主线或重号")
         require(re.fullmatch(r"\[[^\[\]<>]+\]\(Artifacts/Goal-" + sid +
-                             r"/(?:(?:continuation/)?README|Progress)\.md\)", row[4]),
+                             r"/(?:(?:(?:continuation|manual)/)?README|Progress)\.md\)", row[4]),
                 f"missing_evidence_link_or_next: {sid}")
         rows[sid] = (i, row)
     return lines, rows, tracks
@@ -137,7 +137,7 @@ def manual(dest, row):
     require(row[3] != "done" and row[4].endswith(f"/Goal-{sid}/README.md)")
             and "<!--" not in row[-1], "missing_or_link: start.json "+sid)
     from .journal import SYSTEM
-    require(not any(x.name in SYSTEM-{"README.md"} or x.name == "Progress.md" or x.is_symlink()
+    require(not any(x.name in (SYSTEM-{"README.md"})|{"manual"} or x.name == "Progress.md" or x.is_symlink()
                     for x in dest.iterdir()), "execution_without_start: "+sid)
     if row[3] == "todo":
         require(not any(p.is_file() and p.name in {"start.json","completion.json","Progress.md"}

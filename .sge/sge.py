@@ -135,6 +135,13 @@ def parser():
     for command in ["resume", "note", "continue", "finish"]:
         p = cmds.add_parser(command)
         p.add_argument("--id", required=command != "resume")
+        if command == "continue":
+            p.add_argument("--manual", action="store_true", help="核实人工在办，按当前时点接续")
+            p.add_argument("--actor")
+            group = p.add_mutually_exclusive_group()
+            group.add_argument("--preview", action="store_true")
+            group.add_argument("--apply", metavar="PREVIEW_ID")
+            group.add_argument("--recover", metavar="TRANSACTION")
         if command == "note":
             p.add_argument("--next", required=True)
             p.add_argument("--owner")
@@ -203,8 +210,17 @@ def main(args):
     config = dict(config, **view["machine"])
     if cmd == "rules":
         return view
-    if cmd in ("register","start","stage","cancel","continue","record","observe","amend","note","finish"):
+    from tools import manual_continuation as manual
+    if cmd == "continue":
+        require(args.manual == bool(args.preview or args.apply or args.recover), "manual_mode_required")
+        if args.recover:
+            with board.locked(project):
+                return manual.recover(project,args)
+    require(not safe(project,manual.TX).exists(), "manual_recovery_required")
+    if cmd in ("register","start","stage","cancel","continue","record","observe","amend","note","finish") and not getattr(args,"preview",False):
         with board.locked(project):
+            require(not safe(project,manual.TX).exists(), "manual_recovery_required")
+            require(customization.runtime(SOURCE,project,load(SOURCE/".sge/project.json"),args) == view, "rules_changed")
             result = dispatch(args, project, config, mode)
     else:
         result = dispatch(args, project, config, mode)

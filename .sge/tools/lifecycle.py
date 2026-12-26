@@ -4,6 +4,7 @@ import fnmatch
 import json
 import re
 from pathlib import Path
+from . import manual_continuation as manual
 from . import controls, orchestration, board, changes, reviews, routing, review_cards, journal
 from .common import digest, encoded, load, require, safe, script, write
 
@@ -285,6 +286,9 @@ def validate_contract(project, skills, rec):
 
 def record_for(project, sid, row):
     dest = board.batch(project, sid)
+    if (dest/"manual").exists() or "/manual/" in row[4]:
+        require(not (dest/"start.json").exists(), "conflicting_origins")
+        return manual.read(project, sid, row)
     if not safe(dest, "start.json").exists():
         info = board.manual(dest,row)
         return dest, dict(id=sid,manual=True,registration=info,goal=info.get("goal",row[2]),accept=row[5])
@@ -366,9 +370,14 @@ def completion(dest, rec, state, candidate, kb, tree=None):
             continue
         require(p.is_file(), "unsupported_evidence")
         evidence[name] = digest(p.read_bytes())
-    result = dict(version=1, task=rec["id"], start=digest((dest / "start.json").read_bytes()),
+    result = dict(version=1, task=rec["id"],
                 head=state["head"], candidate=candidate, evidence=evidence, kb=kb,
                 may_publish=False)
+    if rec.get("origin_kind") == "manual":
+        result.update(origin_kind="manual",origin_sha256=digest((dest/"accession.json").read_bytes()),
+                      acceptance=manual.close(dest.parents[3],rec,state,historical=tree is not None))
+    else:
+        result["start"] = digest((dest/"start.json").read_bytes())
     if "intake" not in rec["route"]:
         # 保留旧版原件字节。历史读取另报证据不足。
         if not (dest/"completion.json").exists():
@@ -379,7 +388,7 @@ def completion(dest, rec, state, candidate, kb, tree=None):
                     "legacy_risk_requires_migration")
         result["independent_review"] = False
         return result
-    root = dest.parents[2] if dest.name != "continuation" else dest.parents[3]
+    root = dest.parents[2] if dest.name not in ("continuation","manual") else dest.parents[3]
     current = orchestration.candidate(root, rec, state, candidate)
     if tree is not None:
         current["tree"] = tree
@@ -418,6 +427,8 @@ def verify_pages(dest, rec, row):
 
 def active(project, source, skills, config, args, identities):
     lines, rows, _ = board.read(project, skills, source, defer_validation=bool(args.global_skill))
+    if getattr(args, "manual", False):
+        return manual.begin(project, source, skills, identities, args)
     ids = [i for i, (_, r) in rows.items() if r[3] == "doing"]
     if not args.id and len(ids) != 1:
         require(not args.global_skill, "global_skill_requires_single_task")
@@ -464,6 +475,9 @@ def active(project, source, skills, config, args, identities):
                     rules_changed=rec["rules"] != rule_hash(source), may_publish=False)
     review_cards.verify(project, source, dest, rec, skills, identities)
     state, final = verify_pages(dest, rec, row)
+    continued = rec.get("origin_kind") == "manual"
+    if continued and row[3] == "doing" and args.command not in ("resume","handoff"):
+        manual.current(project, rec)
     delta = changes.task_delta(project, rec)
     risks = [p for p in delta if changes.protected(p) or subject(p, config["high_risk_paths"])]
     if args.command in ("budget","receive","audit"):
@@ -515,6 +529,8 @@ def active(project, source, skills, config, args, identities):
         return dict(id=sid, phase=phase, assessment=report, may_publish=False)
     if args.command == "resume":
         return dict(id=sid, pending=state["pending"], next=row[6], assessment=assess(state),
+                    continuation=(dict(time=rec["continued_at"], actor=rec["builder"], historical_start=None,
+                                       review_id=manual.receipt(project, rec, state)) if continued else None),
                     additions=[e for e in state["events"] if e["kind"] == "amend"],
                     requirements=state["items"], protected_changes=risks,
                     actions=journal.actions(rec, state, final), may_publish=False,
@@ -538,9 +554,14 @@ def active(project, source, skills, config, args, identities):
             if report.get("review",{}).get("mode") == "joint":
                 require(report["can_implement"], "joint_review_pending")
         state = journal.append(project, dest, rec, args, state)
-        board.project_pages(dest, rec, state)
         note = journal.handover(rec, state)
-        board.update(project, lines, rows, sid, False, note, journal.pointer(rec, state, False))
+        if continued:
+            pages = journal.pages(rec,state)
+            pages["events/%06d.json" % len(state["events"])] = encoded(state["events"][-1])
+            manual.publish(project, lines, rows, rec, state, pages)
+        else:
+            board.project_pages(dest, rec, state)
+            board.update(project, lines, rows, sid, False, note, journal.pointer(rec, state, False))
         return dict(id=sid, next=note, pending=state["pending"], assessment=assess(state), head=state["head"], may_publish=False)
     require(args.command == "finish", "unsupported_lifecycle_command")
     changes.check_index(project)
@@ -551,9 +572,15 @@ def active(project, source, skills, config, args, identities):
     state = journal.read(dest, rec, final=True)
     journal.validate_targets(project, dest, rec, state)
     final = completion(dest, rec, state, actual, kb)
-    write(safe(dest, "completion.json"), encoded(final))
-    board.project_pages(dest, rec, state, final)
-    board.update(project, lines, rows, sid, True, "", journal.pointer(rec, state, True))
+    if continued:
+        manual.close(project, rec, state)
+        pages = journal.pages(rec, state, final)
+        pages["completion.json"] = encoded(final)
+        manual.publish(project, lines, rows, rec, state, pages, done=True)
+    else:
+        write(safe(dest, "completion.json"), encoded(final))
+        board.project_pages(dest, rec, state, final)
+        board.update(project, lines, rows, sid, True, "", journal.pointer(rec, state, True))
     _, rows, _ = board.read(project, skills, source)
     verify_pages(dest, rec, rows[sid][1])
     return dict(id=sid, status="done", candidate=actual, kb=kb,
