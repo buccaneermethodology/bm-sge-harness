@@ -37,6 +37,86 @@ def product(path, config):
     return subject(path, config["product_paths"])
 
 
+def delivery_checks(project, dest, rec, state, delta):
+    """核对实际提交的文本、当前有效的结果与知识源指向的阅读产物。"""
+    signals, issues, pages = set(), set(), set()
+    active = {k:v for k,v in state["items"].items() if v["status"] not in ("deferred","replaced")}
+    intent = [orchestration.intake(t)["original"] for t in
+              [rec["goal"], *(v["expected"] for v in active.values())]]
+    knowledge = ("knowledge" in rec["route"]["work"] or any(
+        orchestration.intake(t)["facts"]["knowledge"] for t in intent))
+    claims = []
+    for t in intent:
+        for clause in re.split(r"[。；，\n]", t):
+            if not re.search(r"不(?:需要?|要|新增|生成|修改|更新)|无需|仅引用|反例|删除|移除", clause):
+                claims.append(clause)
+    if orchestration.reusable("，".join(intent)):
+        signals.add("requirements")
+    for path, identity in delta.items():
+        if not identity or identity.startswith("link:"):
+            continue
+        if path.endswith((".md",".txt")) and not path.startswith(("Dashboard/",".sge/")):
+            item = safe(project,path)
+            if item.is_file() and changes.identity(project,path) == identity:
+                try:
+                    text = item.read_text(encoding="utf-8-sig")
+                except UnicodeError:
+                    continue
+                if orchestration.reusable(text):
+                    signals.add(path)
+        if path.startswith("kb/data/") and path.endswith(".json"):
+            item = safe(project,path)
+            if not item.is_file() or changes.identity(project,path) != identity:
+                continue
+            obj = load(item)
+            if isinstance(obj,dict):
+                for key in ("body","page","body_path","reading_page"):
+                    value = obj.get(key)
+                    if isinstance(value,str) and value.startswith("kb/"):
+                        pages.add(value)
+                        knowledge = True
+    latest = {e["item"]:e for e in state["events"] if e["kind"] == "record"}
+    for key, event in latest.items():
+        if key not in active or event["outcome"] != "passed":
+            continue
+        evidence = safe(dest,event["evidence"])
+        text = event["observed"]
+        if evidence.is_file() and evidence.suffix.lower() in (".txt",".md",".log",".json"):
+            try:
+                text += "\n" + evidence.read_text(encoding="utf-8-sig")
+            except UnicodeError:
+                if knowledge:
+                    issues.add("unreadable_evidence")
+        if orchestration.reusable(text):
+            signals.add(event["evidence"])
+        if knowledge and re.search(
+            r"(?:正文|阅读页|页面|body).{0,12}(?:不存在|缺失|未生成|未找到|无法打开|打不开|为空|不可读|存在\s*[=:：]\s*(?:false|否|0)\b)"
+            r"|(?:缺少|找不到|没有生成|未生成)(?:知识|说明)?(?:正文|阅读页)", text, re.I):
+            issues.add("contradictory_evidence:" + key)
+    if knowledge:
+        for clause in claims:
+            pages.update(re.findall(r"kb/docs/[^\s，。；、\x60)]+?\.(?:md|html?|txt)\b",clause))
+        if not pages and any(re.search(r"(?:新增|更新|交付|生成|补齐|编写).{0,16}(?:正文|阅读页)|(?:正文|阅读页).{0,8}可读", t)
+                             for t in claims) and "reader" not in rec.get("controls",{}).get("modules",[]):
+            pages.update(p for p in delta if p.startswith("kb/docs/") and delta[p])
+            if not pages:
+                issues.add("missing_reader_mapping")
+        for name in pages:
+            try:
+                p = safe(project,name)
+                require(name.startswith("kb/docs/") and p.is_file(), "missing")
+                body = p.read_text(encoding="utf-8-sig")
+                if p.suffix.lower() in (".htm",".html"):
+                    body = re.sub(r"<(head|script|style|h[1-6])\b[^>]*>.*?</\1>|<[^>]*>", "", body,
+                                  flags=re.I|re.S)
+                lines = [line.strip() for line in body.splitlines() if not line.lstrip().startswith("#")]
+                require(any(re.search(r"\w", line) and line.lower() not in ("待补","待填写","todo","tbd","占位")
+                            for line in lines), "empty")
+            except (ValueError,OSError):
+                issues.add("missing_or_unreadable:" + name)
+    return sorted(signals), sorted(issues)
+
+
 def knowledge_impact(project, config, kinds, changeset):
     files = {p for p in changeset if p.startswith("kb/data/")}
     required = {
@@ -287,7 +367,9 @@ def completion(dest, rec, state, candidate, kb, tree=None):
     for e in state["events"]:
         if e["kind"] == "observe" and e["verified"]:
             require(journal.trusted_receipt(root,e), "independent_origin_unverified")
-    report = orchestration.snapshot(rec, state, current, "finish",
+    material, issues = delivery_checks(root, dest, rec, state, candidate)
+    require(not issues, "knowledge_delivery_pending: " + ", ".join(issues))
+    report = orchestration.snapshot(rec, state, current, "finish", material=material,
                                     adapters=controls.adapters(root,rec,current))
     require(report["policy"] != "冲突待定", "review_policy_conflict")
     require(report.get("review", {}).get("status") == "clear", "review_pending")
@@ -380,7 +462,14 @@ def active(project, source, skills, config, args, identities):
         current = orchestration.candidate(project, rec, state, delta)
         checked = [dict(e,verified=journal.trusted_receipt(project,e))
                    if e["kind"]=="observe" and e["verified"] else e for e in state["events"]]
-        report = orchestration.snapshot(rec, dict(state, events=checked), current, args.command, risks, controls.adapters(project,rec,current))
+        material, issues = delivery_checks(project, dest, rec, state, delta)
+        report = orchestration.snapshot(rec, dict(state, events=checked), current, args.command,
+                                        risks, controls.adapters(project,rec,current), material)
+        if issues and "gates" in report:
+            report["checks"].append(orchestration.check("knowledge_body", "fail", ", ".join(issues),
+                                    ["acceptance"], "核对知识源、正文路径和当前证据"))
+            report["gates"]["acceptance"] = "待核"
+            report["required_checks_pending"] = True
         report["results"] = digest(encoded([e for e in checked if e["kind"]=="record"]))
         dynamic = [k for k in routing.SPECIALISTS.values() if k in state["items"] and k not in route["skills"]]
         if dynamic:

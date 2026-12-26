@@ -189,6 +189,10 @@ def run(target, *, apply=True, with_strategies=False, doc_limit=adoption.ownersh
         for message in warnings:
             print("提示", message)
         require(not conflicts, "入口冲突，未改动项目。" + str(conflicts))
+        from tools import integrity
+        integrity.readiness(target)
+        if target != SOURCE and load(SOURCE / CONFIG)["version"] == current:
+            integrity.target(SOURCE, target)
         print(f"已是最新版本或本地更新（官方稳定版 v{latest}），项目未改动。")
         return
     print(f"发现 v{latest}，正在下载并验证新旧发行包…", flush=True)

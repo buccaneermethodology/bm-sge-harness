@@ -25,6 +25,25 @@ PATTERNS = {
 }
 
 
+def reusable(text):
+    """同一交付物、多个使用方与使用意图须关联。比较两个项目本身不构成推广。"""
+    text = re.split(r"附件[：:]|参考材料[：:]", text, 1)[0]
+    artifact = r"任务书|模板|指引|指南|方案|清单|规则|流程|脚本|手册|指令|提示词|goal"
+    audience = (r"(?:其他|其它|别的|另外|另一|不同|多个|多家|多套|多处|各个|各|任意|所有|陌生|不同的"
+                r"|[两二三四五六七八九多\d]+个?(?:不同的?)?)\s*(?:仓库|仓|项目|代码库|工程)"
+                r"|跨(?:仓库?|项目|代码库)|(?:仓库|项目)[甲乙ab]与(?:仓库|项目)[甲乙ab]")
+    use = r"复用|套用|沿用|照用|使用|通用|适用|共用|共享|通吃|拿来用|拿去用|直接用|直接拿来|直接执行|照搬|无需修改|原样执行"
+    for part in re.split(r"[。；;！!？?\n]|(?:但是|但要|改为)", text.lower()):
+        if re.search(r"仅引用|历史引用|仅供参考|仅限本|只限本|仅本项目|禁止|不得|不要|不(?:再|用|能|可|必|需要?|用于|打算|支持|允许|适用|作为|做|考虑|面向|要求|涉及|向|供|提供|推广|跨)|无需(?:跨|供|让|推广|复用)|反例[：:]", part):
+            continue
+        if re.search(PATTERNS["reuse"], part, re.I):
+            return True
+        if re.search(audience, part) and re.search(use, part) and (
+                re.search(artifact, part) or re.search(r"拿来用|拿去用|复用|原样|照搬|套用|通用化", part)):
+            return True
+    return False
+
+
 def intake(text):
     direct, _, reference = re.split(r"(附件[：:]|参考材料[：:])", text, 1) if re.search(
         r"附件[：:]|参考材料[：:]", text) else (text, "", "")
@@ -34,6 +53,7 @@ def intake(text):
                if not re.match(r"\s*(?:仅引用|历史引用|只引用|不要|禁止修改|不得|不改变|不修改)", s)]
     intent = "。".join(clauses)
     facts = {key: bool(re.search(pattern, intent, re.I)) for key, pattern in PATTERNS.items()}
+    facts["reuse"] = reusable(direct_risk)
     actionable = re.search("核查|改进|修复|纠正|评估|评价|复验|核对", intent)
     facts["finding"] = bool(actionable and re.search("问题清单|错误清单|多项发现", intent))
     facts["generated_artifact"] = bool(actionable and re.search(
@@ -127,18 +147,22 @@ def obligations(text):
             if facts[key]]
 
 
-def snapshot(record, state, current, event, risks=(), adapters=None):
+def snapshot(record, state, current, event, risks=(), adapters=None, material=()):
     route = record["route"]
     if "intake" not in route:
         return dict(status="历史记录不足", independent_review=None, may_publish=False)
     facts = route["intake"]["facts"].copy()
     facts["external"] = route["external"]
+    if material or reusable(record["goal"]):
+        facts["reuse"] = True
     for condition in record["plan"]["criteria"]:
         facts.update({k:True for k,v in intake(condition)["facts"].items() if v})
     inherited = record["plan"].get("predecessor")
     if inherited:
         facts.update({k: True for k,v in inherited["packet"].get("risk_facts", {"unknown": True}).items() if v})
     history, triggers, corrections = [], [], []
+    for path in material:
+        triggers.append(dict(event=event, added=["reuse"], source=path))
     modules = set(record.get("controls",{}).get("modules",[]))
     design = {}
     for i, e in enumerate(state["events"], 1):

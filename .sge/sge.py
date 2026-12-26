@@ -214,6 +214,7 @@ def dispatch(args, project, config, mode):
     if cmd in ("setup", "doctor"):
         from tools import integrity
         tool_identity = integrity.readiness(SOURCE)
+        target_identity = integrity.target(SOURCE,project) if project != SOURCE else tool_identity
     shared = skills.resolve(
         SOURCE,
         install=cmd == "setup",
@@ -272,7 +273,8 @@ def dispatch(args, project, config, mode):
             )
             subprocess.run(["git", "init", "-q", "--template="], cwd=project, check=True)
         return dict(
-            ready=True, tool_identity=tool_identity,
+            ready=True, tool_identity=tool_identity, target_tool_identity=target_identity,
+            diagnostic_scope="target_and_source" if project != SOURCE else "local",
             portability=portability.verify(SOURCE,"install"),
             strategy=knowledge.adoption_status(project),
             version=config["version"],

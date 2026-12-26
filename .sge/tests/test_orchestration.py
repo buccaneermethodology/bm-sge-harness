@@ -104,3 +104,68 @@ class Commands(unittest.TestCase):
                           "--accept","交付架构图")
         self.assertFalse(result["assessment"]["can_implement"])
         self.cli("gate",*fixture.TASK,"--phase","admission",fail="review_pending")
+
+class Delivery(unittest.TestCase):
+    setUp = fixture.Journal.setUp
+    cli = fixture.Journal.cli
+    commit = fixture.Journal.commit
+    run_cmd = fixture.Journal.run_cmd
+    submit = fixture.Journal.submit
+
+    def test_reuse_contrasts(self):
+        for text in ("同一份任务书可在两个不同仓库直接使用", "写一份任务书，让其他仓库也能直接拿来用",
+                     "这套指引供多个项目沿用", "让别的工程也能套用这份清单"):
+            self.assertTrue(flow.intake(text)["facts"]["reuse"], text)
+        for text in ("任务书不用于其他仓库直接使用", "比较两个不同仓库的导出结果",
+                     "仅引用跨仓复用模板", "不需要通用任务书", "本项目的任务书可直接使用",
+                     "检查本项目，附件：写跨仓复用模板"):
+            self.assertFalse(flow.intake(text)["facts"]["reuse"], text)
+
+    def test_amended_reuse(self):
+        self.cli(*fixture.START)
+        self.cli(*fixture.AMEND, "--accept", "同一份任务书可在两个不同仓库直接使用")
+        self.cli("gate", *fixture.TASK, "--phase", "semantic", fail="review_pending")
+
+    def test_document_reuse(self):
+        self.cli(*fixture.START)
+        (self.root/"task.md").write_text("同一份任务书可供其他仓库直接使用")
+        self.ev.write_text("已对照交付文件")
+        self.submit()
+        self.cli(*fixture.FINAL, fail="review_pending")
+
+    def test_missing_body_and_false_claim(self):
+        import json
+        self.cli("start", "--work", "knowledge", "--goal", "编写说明正文", "--builder", "developer",
+                 "--accept", "正文 kb/docs/export.md 可读", "--counterexample", "只有源文件")
+        src = self.root/"kb/data/export.json"
+        src.write_text(json.dumps(dict(impact="新增说明",sources=["AGENTS.md"],body="kb/docs/export.md")))
+        self.ev.write_text("已检查，正文存在=True")
+        self.submit()
+        self.cli(*fixture.FINAL, fail="knowledge_delivery_pending")
+        page = self.root/"kb/docs/export.md"
+        page.write_text("# 导出\n")
+        self.submit(name=self.log("two.log", "标题存在"))
+        self.cli(*fixture.FINAL, fail="knowledge_delivery_pending")
+        page.write_text("# 导出\n空表返回零行。")
+        self.submit(name=self.log("three.log", "正文存在=False"))
+        self.cli(*fixture.FINAL, fail="contradictory_evidence")
+        self.submit(name=self.log("four.log", "正文存在=True"))
+        self.cli(*fixture.FINAL)
+        self.cli("check")
+
+    def log(self, name, text):
+        (self.ev.parent/name).write_text(text)
+        return name
+
+    def test_offline_diagnosis_uses_target(self):
+        import subprocess
+        src = Path(__file__).resolve().parents[2]
+        def doctor():
+            return subprocess.run([sys.executable, "-B", ".sge/sge.py", "--project", str(self.root),
+                                   "doctor", "--offline"], cwd=src, capture_output=True)
+        self.assertEqual(doctor().returncode, 0)
+        tool = self.root / ".sge/tools/portability.py"
+        tool.write_text("raise SystemExit(0)")
+        self.assertIn(b"installed_tool_drift", doctor().stdout)
+        tool.unlink()
+        self.assertNotEqual(doctor().returncode, 0)

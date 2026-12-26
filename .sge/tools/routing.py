@@ -85,6 +85,8 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     facts = intent["facts"]
     for criterion in criteria:
         facts.update({k:True for k,v in orchestration.intake(criterion)["facts"].items() if v})
+    if criteria and orchestration.reusable("，".join([intent["original"], *criteria])):
+        facts["reuse"] = True
     intent["mode"] = orchestration.semantic_review.decision(facts)
     signals = sorted(set(signals) | {k for k in ("finding", "generated_artifact") if facts[k]})
     if facts["tracked"] or intent["mode"] != "ordinary":

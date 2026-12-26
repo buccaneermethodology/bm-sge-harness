@@ -60,3 +60,22 @@ def readiness(root):
         require({CORE,PORT} <= set(base),"missing_installed_baseline")
         return installed(root,base)
     return template(root,complete=False)
+
+
+def target(source, project):
+    """只读目标字节。以受信工具的受管部分为准，不从目标导入代码。"""
+    from . import adoption as ad
+    if (source / HASH).exists():
+        template(source, complete=False)
+        base = load(safe(source, HASH))
+    else:
+        head = ad._read(source, ad.STORE + "/HEAD")
+        require(head, "missing_source_baseline")
+        base = ad._history(source, head.data.decode("ascii"))["base"]
+    expected = {k:v for k,v in tools(base).items() if ad._allowed(k)}
+    require({CORE, PORT} <= set(expected), "missing_source_tools")
+    identity = installed(project, expected)
+    require(digest(safe(project,ad.LOCK).read_bytes()) == base[ad.LOCK], "target_skill_lock_drift")
+    from . import skills
+    skills.resolve(project, offline=True)
+    return identity
