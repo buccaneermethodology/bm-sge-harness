@@ -70,6 +70,45 @@ def check_install(root, host):
     return doc["changes"]
 
 
+def verifier(source):
+    """同时固定受信调用入口和实际项目。不能由同版号或规则文件推定工具相同。"""
+    from .adoption import TEMPLATE_ONLY
+    tools = inventory(safe(source, ".sge/tools"), ("__pycache__",))
+    # 官方模板的发行辅助脚本不分发到已接入项目，也不参与任务判定。
+    runtime = {name: value for name, value in tools.items()
+               if ".sge/tools/" + name not in TEMPLATE_ONLY}
+    return pin([changes.identity(source, ".sge/sge.py"), runtime])
+
+
+def current_tool(root, source, record):
+    from . import lifecycle
+    return (record["rules"] == lifecycle.rule_hash(source)
+            and record.get("policy") == policy(root)
+            and record.get("verifier") == verifier(source))
+
+
+def unresolved(state):
+    return sorted(key for key, item in state["items"].items()
+                  if item["status"] in ("failed", "blocked") or item.get("unresolved_cases"))
+
+
+def independent_failure(root, host, sid, other, paths, state, participants):
+    """独立意见须明确指向仍未解决的那一版事件、候选及共享依赖。"""
+    proof = host.get("isolation", {}).get(sid, {}).get(other)
+    if not proof or proof.get("other_head") != state["head"]:
+        return False
+    samples = proof.get("failed_candidates", {})
+    remote = set()
+    for event in state["events"]:
+        if event["kind"] != "record" or event["outcome"] == "passed":
+            continue
+        pinned = samples.get(event["candidate"])
+        if not isinstance(pinned, dict) or pin(pinned) != event["candidate"]:
+            return False
+        remote.update(pinned)
+    return unrelated(host, sid, other, paths, epoch(root, host), remote, participants)
+
+
 def origin(root, host, sid, row, record, candidate):
     archive = host.get("history",{}).get(sid)
     require(archive, "rules_changed: missing_trusted_history: "+sid)
@@ -84,6 +123,8 @@ def origin(root, host, sid, row, record, candidate):
     require(archive["rules"] == pin(archive["configuration"])
             and set(archive["configuration"]) == {"project.json","skills.lock.json","routing.json"},
             "unknown_historical_rules: "+sid)
+    if archive["tool"] != policy(root):
+        require(host.get("install"), "missing_upgrade_receipt")
     if record["rules"] != pin({name:changes.identity(root, ".sge/"+name).split(":")[-1]
                                for name in archive["configuration"]}):
         require(host.get("install"), "missing_upgrade_receipt")
@@ -139,8 +180,7 @@ def successor(root, host, sid, path, value, rows, builder):
 def verify(root, source, skills, config, rows, sid, host, upgrades, state, final, record, row, dest):
     from . import lifecycle
     candidate = final["candidate"]
-    old = (record["rules"] != lifecycle.rule_hash(source) or sid in host.get("history",{})
-           or ("policy" in record and record["policy"] != policy(root)))
+    old = sid in host.get("history", {}) or not current_tool(root, source, record)
     if old:
         archive = origin(root,host,sid,row,record,candidate)
         review_current(root,host,sid,record,archive,candidate)
@@ -185,10 +225,19 @@ def local(root, source, skills, config, sid, rows, delta):
     require(not absent, "missing_historical_task: " + ", ".join(absent))
     gaps = {}
     for other, (_,row) in rows.items():
-        if other == sid or row[3] != "done":
+        if other == sid or row[3] not in ("doing", "done"):
             continue
         dest, rec = lifecycle.record_for(root,other,row)
         if "plan" not in rec:
+            continue
+        if row[3] == "doing":
+            state, _ = lifecycle.verify_pages(dest, rec, row)
+            failed = unresolved(state)
+            if failed:
+                reason = "unresolved_failures: " + other + " " + ", ".join(failed)
+                participants = [rec["builder"], lifecycle.record_for(root,sid,rows[sid][1])[1]["builder"]]
+                require(independent_failure(root,host,sid,other,delta,state,participants), reason)
+                gaps[other] = reason
             continue
         older = load(safe(dest,"completion.json"))["candidate"]
         shared = set(older).intersection(delta)
@@ -210,8 +259,7 @@ def local(root, source, skills, config, sid, rows, delta):
                     prior = tree(root,start["head"]).get(path)
                 require(prior == older[path],"missing_prior_snapshot: "+path)
             state, final = lifecycle.verify_pages(dest,rec,row)
-            if (rec["rules"] != lifecycle.rule_hash(source) or other in host.get("history",{})
-                    or ("policy" in rec and rec["policy"] != policy(root))):
+            if other in host.get("history", {}) or not current_tool(root, source, rec):
                 arc = origin(root,host,other,row,rec,older)
                 review_current(root,host,other,rec,arc,older)
             journal.validate_targets(root,dest,rec,state,historical=True)
@@ -234,9 +282,7 @@ def local(root, source, skills, config, sid, rows, delta):
 
 def authorize_active(root, source, rec, state, delta, operation):
     """重评绑定真实当前输入，每个动作重新核准，不改已有事件或角色。"""
-    from . import lifecycle
-    if (rec["rules"] == lifecycle.rule_hash(source)
-            and ("policy" not in rec or rec["policy"] == policy(root))):
+    if current_tool(root, source, rec):
         return
     host = host_data(root)
     require(host, "rules_changed: current_review_required")
@@ -247,3 +293,7 @@ def authorize_active(root, source, rec, state, delta, operation):
             and proof["verified"] is True and not proof["missing"]
             and proof["evidence"].strip(), "rules_changed: current_review_required: "+key)
     independent(proof,[rec["builder"]]+[ev["owner"] for ev in state["events"]])
+    if not rec.get("policy") or not rec.get("verifier"):
+        prior = proof.get("previous_tool")
+        require(prior and prior == host.get("install", {}).get("before_tool", policy(root)),
+                "missing_active_tool_origin")

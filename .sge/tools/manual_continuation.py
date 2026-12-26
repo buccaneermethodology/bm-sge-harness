@@ -162,7 +162,7 @@ def close(root, rec, state, *, historical=False):
 
 
 def begin(root, source, shared, identities, args):
-    from . import lifecycle
+    from . import lifecycle, history
     lines, rows, _ = board.read(root, shared, source)
     sid, actor = args.id, args.actor
     data = preview(root, sid, lines, rows, actor)
@@ -184,6 +184,7 @@ def begin(root, source, shared, identities, args):
     rec = dict(id=sid, track=data["current"][1], goal=doc["goal"], accept="\n".join(doc["criteria"]),
                builder=actor, scope=[], contract=None, protocol="proportional", route=route,
                baseline=data["baseline"], rules=lifecycle.rule_hash(source), plan=plan,
+               policy=history.policy(root), verifier=history.verifier(source),
                origin_kind="manual", checks=doc["checks"], failures=doc["failures"], preview=data, historical_start=None, continued_at=board.now(), approval=proof)
     dest = board.batch(root,sid)
     state = journal.read(dest, rec)

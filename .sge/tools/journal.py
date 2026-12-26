@@ -128,6 +128,10 @@ def authority(dest, record, items, key):
 def apply(dest, record, items, event, root=None):
     kind = event["kind"]
     require(filled(event["owner"]), "owner_required")
+    if "sha256" in event and "verifier" in record:
+        path = safe(dest, event.get("evidence") or event["decision"])
+        require(path.is_file() and event.get("executable") is bool(path.stat().st_mode & 0o111),
+                "evidence_drift: mode " + path.name)
     if "intake" in record["route"] and kind in ("amend", "observe"):
         facts = (orchestration.intake(event["accept"] or "")["facts"] if kind == "amend"
                  else event["payload"].get("facts", {}))
@@ -292,6 +296,9 @@ def append(root, dest, record, args, state):
             event["high"] = True
         if args.accept and re.search(r"推送|对外发布|线上发布|\bgit push\b", args.accept, re.I):
             event["external"] = True
+    if "sha256" in event and "verifier" in record:
+        name = event.get("evidence") or event["decision"]
+        event["executable"] = bool(safe(dest, name).stat().st_mode & 0o111)
     apply(dest, record, state["items"], event, root)
     if record.get("origin_kind") == "manual":
         require(event["kind"] != "amend" or not (event["replaces"] or event["defer"]), "manual_scope_change_requires_review")

@@ -309,3 +309,128 @@ class Historical(unittest.TestCase):
         self.host["generation"]="next"
         self.save()
         self.capture("S-002",fail="current_review_required")
+
+
+class CurrentEvidence(unittest.TestCase):
+    """独立验收退件。提交边界、旧工具来源和证据执行位。"""
+    setUp = fixture.Lifecycle.setUp
+    cli = fixture.Lifecycle.cli
+    run_cmd = fixture.Lifecycle.run_cmd
+    commit = fixture.Lifecycle.commit
+    capture = fixture.Lifecycle.capture
+
+    def fail_case(self, outcome="failed"):
+        self.cli("start", *self.scope)
+        self.ev.write_text("red case")
+        self.cli("record", *ID, "--item", "R1", "--outcome", outcome,
+                 "--entry", "job", "--input", "2", "--observed", "1", "--evidence", "test.log")
+        self.cli("check", fail="unresolved_failures")
+        self.commit()
+        self.cli("check", fail="unresolved_failures")
+        self.cli("check", "--base", "HEAD^", fail="unresolved_failures")
+
+    def test_B6_failure_until_same_case_passes(self):
+        self.fail_case()
+        self.run_cmd("git", "-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+                     "commit", "--allow-empty", "-qm", "neutral")
+        self.cli("check", "--ci", "--base", "HEAD^", fail="unresolved_failures")
+        report = self.cli("check", "--base", "HEAD^")
+        self.assertEqual(report["status"], "range_verified")
+        self.assertIn("S-001", report["global_blockers"])
+        self.assertFalse(report["global_verified"])
+        self.src.write_text("rows = [1, 2]")
+        (self.ev.parent/"fixed.log").write_text("two matching rows")
+        args = ("record", *ID, "--item", "R1", "--outcome", "passed", "--entry", "job",
+                "--observed", "2", "--evidence", "fixed.log", "--before", "only 1 row")
+        self.cli(*args, "--input", "3", fail="unmatched_retest")
+        self.cli(*args, "--input", "2")
+        self.cli("finish", *ID)
+        self.commit()
+        self.assertTrue(self.cli("check", "--ci", "--base", "HEAD^")["global_verified"])
+
+    def test_B2_local_isolation_binds_unresolved_case(self):
+        self.fail_case("blocked")
+        self.cli("start", "--goal", "Preserve separate counts", *self.scope[2:])
+        name = "independent.py"
+        (self.root/name).write_text("new")
+        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("independent change verified")
+        self.capture("S-002")
+        finish = ("finish", "--id", "S-002")
+        self.cli(*finish, fail="unresolved_failures")
+        host = dict(version=1, repo="example", tree=v.tree_id(self.root), generation="A",
+                    anchor=changes.head(self.root))
+        tool = v.policy(self.root)
+        epoch = v.pin(["example",host["tree"],host["anchor"],"A",tool,tool])
+        proof = dict(**PEER, epoch=epoch, participants=["developer"], task="S-002", other="S-001",
+                     complete=True, shared_base_verified=True, local=[name], remote=[],
+                     candidate=v.pin({name:changes.identity(self.root,name)}),
+                     local_dependencies=["separate"], remote_dependencies=["old"],
+                     failed_candidates={v.pin({}):{}}, other_head="wrong")
+        path = self.folder/"simulation.json"
+        self.env["SGE_COMPAT_LEDGER"] = str(path)
+        host["isolation"] = {"S-002":{"S-001":proof}}
+        path.write_bytes(encoded(host))
+        self.cli(*finish, fail="unresolved_failures")
+        proof["other_head"] = digest((self.ev.parent/"events/000001.json").read_bytes())
+        path.write_bytes(encoded(host))
+        self.assertEqual(self.cli(*finish)["global_status"], "blocked")
+        report = self.cli("check", fail="unresolved_failures")
+        self.assertIn("S-002", report["verified_tasks"])
+        self.assertFalse(report["global_verified"])
+
+    def test_B3_evidence_mode_is_not_git_dependent(self):
+        self.cli("start", *self.scope)
+        self.src.write_text("tested")
+        self.ev.write_text("two rows retained")
+        self.capture()
+        self.run_cmd("git","config","core.filemode","false")
+        self.ev.chmod(0o755)
+        self.cli("finish", *ID, fail="evidence_drift")
+        self.ev.chmod(0o644)
+        self.cli("finish", *ID)
+        self.commit()
+        for path in (self.ev, self.ev.parent/"events/000001.json"):
+            mode = path.stat().st_mode
+            path.chmod(0o755)
+            self.cli("check", fail="evidence")
+            self.cli("resume", *ID, fail="evidence")
+            path.chmod(mode)
+            self.cli("check")
+
+    def test_B4_verifier_change_requires_new_opinion(self):
+        self.cli("start", *self.scope)
+        self.src.write_text("tested")
+        self.ev.write_text("two rows retained")
+        self.capture()
+        self.cli("finish", *ID)
+        self.commit()
+        tool = self.root/".sge/tools/history.py"
+        raw = tool.read_bytes()
+        tool.write_bytes(raw+b"\n")
+        self.commit()
+        self.cli("check", fail="missing_trusted_history")
+        self.cli("resume", *ID, fail="missing_trusted_history")
+        tool.write_bytes(raw)
+        self.commit()
+        self.cli("check")
+
+    def test_B1_same_installed_runtime_external_check(self):
+        import subprocess
+        from tools import adoption
+        installed = self.folder/"installed"
+        installed.mkdir()
+        self.root = installed
+        self.run_cmd("git","init","-q")
+        self.assertTrue(adoption.adopt(fixture.ROOT, installed, apply=True)["applied"])
+        self.commit()
+        self.cli("start", *self.scope)
+        (installed/"app.py").write_text("tested")
+        (installed/"Dashboard/Artifacts/Goal-S-001/test.log").write_text("two rows retained")
+        self.capture()
+        self.cli("finish", *ID)
+        self.commit()
+        args = [sys.executable, "-IB", str(fixture.ROOT/".sge/sge.py"),
+                "--project", str(installed), "check", "--ci", "--base", "HEAD^"]
+        report = subprocess.run(args, env=self.env, capture_output=True)
+        self.assertEqual(report.returncode, 0, report.stdout)
+        self.assertTrue(json.loads(report.stdout)["global_verified"])

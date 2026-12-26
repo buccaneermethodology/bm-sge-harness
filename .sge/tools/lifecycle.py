@@ -231,7 +231,8 @@ def start(project, skills, source, args, route):
         require(args.stage in stages and sid in stages[args.stage]["members"], "not_stage_member")
     rec = dict(id=sid, track=args.track, goal=args.goal, accept="\n".join(args.accept),
                builder=args.builder, contract=args.contract, scope=args.scope, protocol="proportional",
-               rules=rule_hash(source), route=route, baseline=changes.baseline(project), policy=history.policy(project))
+               rules=rule_hash(source), route=route, baseline=changes.baseline(project), policy=history.policy(project),
+               verifier=history.verifier(source))
     validate_contract(project, skills, rec)
     if "intake" in route:
         route["agreement"] = dict(behavior=args.goal, entry=args.contract, expected=args.accept,
@@ -334,6 +335,7 @@ def carry(project, source, skills, identities, dest, old, lines, rows):
     rec = {k: old[k] for k in ("id", "track", "goal", "accept", "scope", "builder", "baseline",
                                "contract", "protocol")}
     rec.update(legacy_start=digest((dest / "start.json").read_bytes()),
+               policy=history.policy(project), verifier=history.verifier(source),
                plan=dict(version=1, stage=None, source="旧任务原始验收条件", counterexample=None,
                          level="local", criteria=[old["accept"]], predecessor=None),
                rules=rule_hash(source), route=route)
@@ -373,6 +375,10 @@ def completion(dest, rec, state, candidate, kb, tree=None):
     result = dict(version=1, task=rec["id"],
                 head=state["head"], candidate=candidate, evidence=evidence, kb=kb,
                 may_publish=False)
+    if "verifier" in rec:
+        result["evidence_executable"] = {
+            name: bool((dest/name).stat().st_mode & 0o111) for name in evidence
+        }
     if rec.get("origin_kind") == "manual":
         result.update(origin_kind="manual",origin_sha256=digest((dest/"accession.json").read_bytes()),
                       acceptance=manual.close(dest.parents[3],rec,state,historical=tree is not None))
@@ -686,9 +692,23 @@ def check(project, source, skills, config, base, ci=False):
         if row[3] != "done":
             if record.get("origin_kind") == "manual":
                 manual.current(project,record)
+            changed = touched or old.get(sid) != "| " + " | ".join(row) + " |"
             if "plan" in record:
-                verify_pages(dest,record,row)
-            if touched or old.get(sid) != "| " + " | ".join(row) + " |":
+                state, _ = verify_pages(dest, record, row)
+                failed = history.unresolved(state)
+                if failed:
+                    reason = "unresolved_failures: " + sid + " " + ", ".join(failed)
+                    decisions[sid].update(current="blocked", reason=reason, unresolved=failed)
+                    global_gaps[sid] = reason
+                    # 只有确实空的区间，或已核对失败样本与依赖的区间，才能局部通过。
+                    if (base and not ci and not changed and
+                            (not inspected or history.independent_failure(
+                                project, host, "range", sid, snapshot, state, [record["builder"]]))):
+                        excluded[sid] = "区间与未解失败无关，全局仍阻断"
+                    else:
+                        blockers[sid] = reason
+                    return
+            if changed:
                 pending.append(sid)
             return
         if "plan" not in record:
