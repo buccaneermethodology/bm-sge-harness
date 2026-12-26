@@ -555,7 +555,14 @@ def _commit(target, head, previous, base, changes, rollback, *, verify=None):
         )
         _prune_empty(target, candidates)
         if verify:
-            verify(True)
+            # 离线自检在 HEAD 正式提交前运行，明确指向已核过的本次事务。
+            if not rollback:
+                _write(lock / "prepared", File(revision.encode(), 0o600))
+            try:
+                verify(True)
+            finally:
+                if not rollback:
+                    (lock / "prepared").unlink()
             if not rollback:
                 _verify_backup(target, revision, changes)
         if _read(target, STORE + "/HEAD") != head:
@@ -641,6 +648,13 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
             kept.append(customization.FILE)
         verify_owner = boundary(target, base, changes, conflicts, warnings, doc_limit, rollback=rollback)
 
+        from . import integrity
+        source_id = None
+        package = {integrity.PORT, ".sge/tools/adoption.py", ".sge/tools/integrity.py"}
+        if not rollback and not conflicts and (package.intersection(base)
+                or (integrity.CORE in base and (source/integrity.HASH).exists())
+                or all(f"{folder}/SKILL.md" in base for folder in BUNDLED_DIRS)):
+            source_id = integrity.template(source)
         from . import portability
         result = {}
         expected = prior = None
@@ -662,6 +676,11 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
 
         def verify(done):
             verify_owner(done)
+            if source_id:
+                if integrity.template(source) != source_id:
+                    raise ValueError("模板在事务中变化")
+            if done and expected:
+                result["installed_tools"] = integrity.installed(target,base)
             if done and result.get("status") == "legacy":
                 for name, checksum in base.items():
                     if name == LOCK or is_bundle(name):
@@ -671,6 +690,9 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
             if done and expected:
                 event = ("rollback" if rollback else "upgrade") if prior else "install"
                 result.update(portability.verify(target,event,prior,expected))
+                result["skill_changed"] = result["changed"]
+                result["tool_changed"] = integrity.tools(previous["base"]) != integrity.tools(base)
+                result["changed"] = result["skill_changed"] or result["tool_changed"]
             verify_rules(done)
 
         pending = bool(changes or base != previous["base"] or rollback)
@@ -684,7 +706,7 @@ def adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=Fa
         return {
             "warnings": warnings,
             "effective_rules": view,
-            "portability": result,
+            "portability": result, "template_sha256": source_id,
             "action": "rollback" if rollback else "upgrade" if upgrade else "adopt",
             "applied": applied,
             "changes": sorted(changes),

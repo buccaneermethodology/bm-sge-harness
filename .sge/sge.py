@@ -12,7 +12,7 @@ import sys
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / ".sge"))
-from tools import portability, board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
+from tools import board, lifecycle, routing, skills, knowledge, adoption, review_cards  # noqa: E402
 from tools import orchestration, journal, inventory, customization  # noqa: E402
 from tools.common import call, load, safe, require, review_mode, script  # noqa: E402
 
@@ -209,6 +209,9 @@ def main(args):
 
 def dispatch(args, project, config, mode):
     cmd = args.command
+    if cmd in ("setup", "doctor"):
+        from tools import integrity
+        tool_identity = integrity.readiness(SOURCE)
     shared = skills.resolve(
         SOURCE,
         install=cmd == "setup",
@@ -237,6 +240,7 @@ def dispatch(args, project, config, mode):
         require(not overrides or overrides == [routing.KB], "unexpected_global_skill")
         return knowledge.verify_delta(project, shared[routing.KB], args.request.resolve())
     if cmd in ("setup", "doctor"):
+        from tools import portability
         require(shutil.which("git"), "missing_git")
         board.read(project, shared, SOURCE)
         knowledge.render(project, check=True)
@@ -262,7 +266,7 @@ def dispatch(args, project, config, mode):
             )
             subprocess.run(["git", "init", "-q", "--template="], cwd=project, check=True)
         return dict(
-            ready=True,
+            ready=True, tool_identity=tool_identity,
             portability=portability.verify(SOURCE,"install"),
             strategy=knowledge.adoption_status(project),
             version=config["version"],

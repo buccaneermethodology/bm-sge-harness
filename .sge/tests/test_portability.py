@@ -106,7 +106,7 @@ class Tests(unittest.TestCase):
         src, a, b = [self.base / name for name in ("template", "已有项目", "空项目")]
         for path in (src, a, b):
             path.mkdir()
-        shutil.copytree(ROOT / ".sge", src / ".sge", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT, src, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git","__pycache__"))
         for name in ("AGENTS.md", "CLAUDE.md"):
             shutil.copy2(ROOT / name, src / name)
         custom = {"AGENTS.md": "项目要求\n", "Dashboard/Sessions.md": "原任务\n",
@@ -122,8 +122,27 @@ class Tests(unittest.TestCase):
         target = portability.evaluate(BASE, root=src)["sources"]
         tool = ".sge/tools/portability.py"
         original = (a / tool).read_bytes()
-        (src / tool).write_bytes(original + b"\n# revision\n")
-        self.assertTrue(adoption.adopt(src, a, apply=True, upgrade=True)["applied"])
+        import hashlib
+        from tools import integrity
+        revised = original + b"\n# revision\n"
+        target_manifest = json.loads((ROOT/integrity.HASH).read_bytes())
+        target_manifest[tool] = hashlib.sha256(revised).hexdigest()
+        before_a = {p.relative_to(a):p.read_bytes() for p in a.rglob("*") if p.is_file()}
+        for bad in (None, b"", b"# comment\n", revised):
+            if bad is None:
+                (src/tool).unlink()
+            else:
+                (src/tool).write_bytes(bad)
+            with self.assertRaises(ValueError):
+                adoption.adopt(src, a, apply=True, upgrade=True)
+            self.assertEqual(before_a,{p.relative_to(a):p.read_bytes() for p in a.rglob("*") if p.is_file()})
+        (src/integrity.HASH).write_text(json.dumps(target_manifest))
+        with patch.dict(os.environ,SGE_TEMPLATE_SHA256="0"*64),self.assertRaises(ValueError):
+            adoption.adopt(src,a,apply=True,upgrade=True)
+        report=adoption.adopt(src, a, apply=True, upgrade=True)
+        self.assertTrue(report["applied"])
+        self.assertTrue(report["portability"]["tool_changed"])
+        self.assertFalse(report["portability"]["skill_changed"])
         self.assertEqual((a / tool).read_bytes(), (src / tool).read_bytes())
         for event in ("upgrade", "rollback"):
             if event == "rollback":

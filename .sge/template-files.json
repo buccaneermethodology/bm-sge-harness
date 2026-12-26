@@ -189,6 +189,7 @@
   ".sge/tools/customization.py",
   ".sge/tools/evidence_checks.py",
   ".sge/tools/experiment_budget.py",
+  ".sge/tools/integrity.py",
   ".sge/tools/inventory.py",
   ".sge/tools/journal.py",
   ".sge/tools/knowledge.py",

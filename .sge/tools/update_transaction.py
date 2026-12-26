@@ -208,9 +208,12 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
     if not apply or reasons or not changes:
         return report
 
-    from . import portability
+    from . import portability, integrity
     entries = {f"{ad.SKILLS}/{name}/SKILL.md" for name in skills.BUNDLED}
     full = entries <= incoming.keys()
+    package = {integrity.PORT, ".sge/tools/integrity.py", ".sge/tools/adoption.py"}
+    source_id = integrity.template(new) if (full or package.intersection(incoming)
+                                           or (new/integrity.HASH).exists()) else None
     require(full or ".sge/tools/portability.py" not in incoming, "升级包缺少必需能力")
     source_pins = portability.pins(prior[ad.LOCK].data) if entries <= prior.keys() else None
     destination_pins = portability.pins(incoming[ad.LOCK].data) if full else None
@@ -225,6 +228,8 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
 
     def verify(installed):
         verify_owner(installed)
+        if source_id:
+            require(integrity.template(new) == source_id, "升级来源已变")
         if previous["id"]:
             ad._history(target, previous["id"])
         if not installed:
@@ -235,6 +240,9 @@ def upgrade(old: Path, new: Path, target: Path, *, apply, preview, check, with_s
         if destination_pins:
             report["portability"] = portability.verify(
                 target,"upgrade" if source_pins else "install",source_pins,destination_pins)
+            report["portability"]["tool_changed"] = integrity.tools(before) != integrity.tools(after)
+            report["portability"]["changed"] |= report["portability"]["tool_changed"]
+            report["template_sha256"] = source_id
         else:
             report["portability"] = dict(status="legacy",complete=False,may_publish=False)
         require(check() is not False, "离线自检失败")

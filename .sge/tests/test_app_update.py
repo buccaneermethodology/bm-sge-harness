@@ -31,13 +31,28 @@ class ApplicationUpdate(unittest.TestCase):
         self.app = self.base / "用户 APP"
         self.old = self.base / "previous"
         self.new = json.loads((ROOT / update.CONFIG).read_bytes())["version"]
-        for name in (".sge", "kb", "Dashboard", ".github"):
-            shutil.copytree(ROOT / name, self.old / name, ignore=shutil.ignore_patterns("__pycache__"))
-        for name in ("AGENTS.md", "CLAUDE.md"):
-            shutil.copy2(ROOT / name, self.old / name)
-        conf = self.old / update.CONFIG
-        conf.write_bytes(encoded(dict(json.loads(conf.read_bytes()), version="0.2.1")))
-        (self.old / ".sge/tools/board.py").write_text("# earlier version\n")
+        from tools import integrity
+        import hashlib
+        # 构造完整的旧版模板，先固定两个旧文件的内容与摘要。
+        prior = {
+            update.CONFIG: encoded(dict(json.loads((ROOT/update.CONFIG).read_bytes()), version="0.2.1")),
+            ".sge/tools/board.py": b"# earlier version\n",
+        }
+        expected = json.loads((ROOT/integrity.HASH).read_bytes())
+        expected.update({k:hashlib.sha256(v).hexdigest() for k,v in prior.items()})
+        # 旧版还没有一键更新入口。
+        names = json.loads((ROOT/integrity.LIST).read_bytes())
+        names.remove("Update.command")
+        del expected["Update.command"]
+        prior[integrity.LIST] = encoded(names)
+        expected[integrity.LIST] = hashlib.sha256(prior[integrity.LIST]).hexdigest()
+        for name in names:
+            dst = self.old/name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT/name, dst)
+        for name, data in prior.items():
+            (self.old/name).write_bytes(data)
+        (self.old/integrity.HASH).write_bytes(encoded(expected))
         shutil.copytree(self.old, self.app)
         self.mine = self.app / "应用数据.txt"
         self.mine.write_bytes(b"mine")
