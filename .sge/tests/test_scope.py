@@ -186,6 +186,52 @@ class Scope(unittest.TestCase):
         self.root=other
         self.cli("finish",*ID,fail="scope_wrong_tree")
 
+    def test_failure_after_commit_and_evidence_mode(self):
+        self.prepare()
+        self.begin()
+        log = self.batch/"trace.log"
+        log.write_text("confirmation failed")
+        self.trace(self.observation("confirm",result="fail",evidence_ref=log.name,
+                                    evidence_sha=digest(log.read_bytes())), self.observation("reject"))
+        self.blocked()
+        self.commit()
+        for args in [(),("--ci","--base","HEAD^")]:
+            check = self.cli("check",*args,fail="unresolved_scope_failures")
+            self.assertFalse(check["global_verified"])
+            self.assertIn("confirm",check["blockers"]["S-001"])
+        check = self.cli("check","--base","HEAD")
+        self.assertFalse(check["global_verified"])
+        self.assertIn("confirm",check["global_blockers"]["S-001"])
+        log.chmod(0o755)
+        self.cli("resume",*ID,fail="trace_evidence_drift: mode")
+        log.chmod(0o644)
+        self.env.pop("SGE_SCOPE_LEDGER")
+        self.cli("start","--goal","Other task",*self.scope[2:])
+        (self.root/"other.py").write_text("tested")
+        (self.batch.parent/"Goal-S-002/test.log").write_text("other result")
+        self.capture("S-002")
+        finish = ("finish","--id","S-002")
+        self.cli(*finish,fail="unresolved_scope_failures")
+        from tools import changes, verification
+        anchor = changes.head(self.root)
+        host = dict(version=1,repo="example",tree=tree_id(self.root),generation="one",anchor=anchor)
+        local = "other.py"
+        proof = dict(actor="peer",origin="test",independent=True,participants=["developer","author"],
+                     epoch=verification.epoch(self.root,host),task="S-002",other="S-001",
+                     complete=True,shared_base_verified=True,local=[local],remote=["app.py"],
+                     candidate=pin({local:changes.identity(self.root,local)}),evidence="paths",
+                     local_dependencies=["other"],remote_dependencies=["app"],
+                     failed_candidates={},other_head=self.b["head"])
+        path = self.folder/"proof.json"
+        self.env["SGE_COMPAT_LEDGER"] = str(path)
+        host["isolation"] = {"S-002":{"S-001":proof}}
+        path.write_bytes(encoded(host))
+        self.cli(*finish,fail="unresolved_scope_failures")
+        proof["failed_candidates"][self.b["candidate_sha"]]={"app.py":changes.identity(self.root,"app.py")}
+        path.write_bytes(encoded(host))
+        self.assertEqual(self.cli(*finish)["global_status"],"blocked")
+        self.assertFalse(self.cli("check",fail="unresolved_scope_failures")["global_verified"])
+
     def test_T08_failure_retest_and_review(self):
         self.prepare()
         self.doc["requirements"][0]["independence"]="required"

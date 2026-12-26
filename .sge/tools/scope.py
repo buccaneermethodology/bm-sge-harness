@@ -254,6 +254,39 @@ def target(doc, candidate_sha):
     return pin([pin(doc), candidate_sha])
 
 
+def evidence_modes(dest, data):
+    paths = {r["evidence_ref"] for group in data.values() for r in group}
+    return {name: bool(safe(dest,name).stat().st_mode & 0o111) for name in paths}
+
+
+def open_failures(state):
+    """取留档时仍未解除的分项反例。提交本身不能消除失败。"""
+    return state.get("boundary",{}).get("open_failures",[])
+
+
+def isolated(root, host, sid, other, paths, state, participants):
+    """独立回执须绑定另一任务的事件头、失败候选和受影响文件，不承接父项的自报结论。"""
+    from . import history
+    proof = host.get("isolation",{}).get(sid,{}).get(other)
+    if not proof or proof.get("other_head") != state["head"]:
+        return False
+    samples = proof.get("failed_candidates",{})
+    remote = set()
+    for event in state["events"]:
+        if event["kind"] != "trace":
+            continue
+        for row in event["data"].get("observations",[]):
+            if row["result"] not in ("fail","blocked"):
+                continue
+            snapshot = samples.get(row["candidate_sha"])
+            candidate = event["verification"]["candidate"]
+            if (not isinstance(snapshot,dict) or pin(candidate) != row["candidate_sha"]
+                    or pin(snapshot) != candidate["diff_sha"]):
+                return False
+            remote.update(snapshot)
+    return history.unrelated(host,sid,other,paths,history.epoch(root,host),remote,participants)
+
+
 def facts(dest, rec, state):
     """收集所有版本和反例。相同标识不能覆盖已有观察。"""
     from .journal import evidence
@@ -290,6 +323,8 @@ def facts(dest, rec, state):
             mapping = checked_scope(current,rec,state["items"])
         if event["kind"] != "trace":
             continue
+        require(event.get("evidence_modes") == evidence_modes(dest,event["data"]),
+                "trace_evidence_drift: mode")
         for typ in ("observations","reviews","carry"):
             for row in event["data"].get(typ,[]):
                 key = row["id"]
@@ -429,6 +464,7 @@ def evaluate(dest,rec,state,ctx):
             if o["retry_of"]:
                 failures.pop(o["retry_of"],None)
         required, business, local = [], [], []
+        result["open_failures"] = []
         def assess(k):
             if k in result["results"]:
                 return result["results"][k]
@@ -437,6 +473,8 @@ def evaluate(dest,rec,state,ctx):
             reasons = []
             left = [f for f in failures.values() if f["assertion_id"]==k and
                     f["expected_sha"] == pin(spec["expected"])]
+            if left:
+                result["open_failures"].append(k)
             if any(f["result"]=="fail" for f in left):
                 reasons.append("unresolved_failure")
             if k in stale and k not in passed:
@@ -571,6 +609,7 @@ def trace(root, dest, rec, state, args):
             require(key not in known or known[key]==row,"duplicate_trace_id")
         event["data"] = {k:[r for r in v if r["id"] not in known] for k,v in data.items()}
     require(args.sync or args.file,"trace_data_required")
+    event["evidence_modes"] = evidence_modes(dest,event["data"])
     require(event.get("revision",old)["revision"],"scope_origin_required")
     if "revision" not in event and not any(event["data"].values()):
         if not live(root,dest,rec,state).get("projection_changed"):

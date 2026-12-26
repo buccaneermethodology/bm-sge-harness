@@ -188,10 +188,19 @@ def local(root, source, skills, config, sid, rows, delta):
     require(not absent, "missing_historical_task: " + ", ".join(absent))
     gaps = {}
     for other, (_,row) in rows.items():
-        if other == sid or row[3] != "done":
+        if other == sid or row[3] not in ("doing","done"):
             continue
         dest, rec = lifecycle.record_for(root,other,row)
         if "plan" not in rec:
+            continue
+        if row[3] == "doing":
+            state, _ = lifecycle.verify_pages(dest, rec, row)
+            failed = scope.open_failures(state)
+            if failed:
+                reason = "unresolved_scope_failures: " + other + " " + ", ".join(failed)
+                participants = [rec["builder"], lifecycle.record_for(root,sid,rows[sid][1])[1]["builder"]]
+                require(scope.isolated(root,host,sid,other,delta,state,participants), reason)
+                gaps[other] = reason
             continue
         older = load(safe(dest,"completion.json"))["candidate"]
         shared = set(older).intersection(delta)

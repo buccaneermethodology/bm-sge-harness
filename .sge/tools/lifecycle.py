@@ -721,6 +721,18 @@ def check(project, source, skills, config, base, ci=False):
             if "plan" in record:
                 observed,_ = verify_pages(dest,record,row)
                 decisions[sid]["boundary"]=scope.live(project,dest,record,observed)
+                failed = scope.open_failures(observed)
+                if failed:
+                    reason = "unresolved_scope_failures: " + sid + " " + ", ".join(failed)
+                    decisions[sid].update(current="blocked", reason=reason, unresolved=failed)
+                    global_gaps[sid] = reason
+                    if (base and not ci and not touched and old.get(sid) == "| " + " | ".join(row) + " |"
+                            and (not inspected or scope.isolated(
+                                project,host,"range",sid,snapshot,observed,[record["builder"]]))):
+                        excluded[sid] = "区间与分项反例无关，全局仍阻断"
+                    else:
+                        blockers[sid] = reason
+                    return
             if touched or old.get(sid) != "| " + " | ".join(row) + " |":
                 pending.append(sid)
             return
