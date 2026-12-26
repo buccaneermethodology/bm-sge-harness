@@ -108,8 +108,26 @@ runpy.run_path('.sge/sge.py',run_name='__main__')
                 token=v.pin(json.loads(intent.read_bytes()))
                 self.host["recover"]={token:"worker"}
                 self.save()
-                self.cli(*manual.MANUAL,"--recover",token)
+                before = self.table.read_bytes()
+                self.table.write_bytes(before+b"concurrent")
+                self.cli(*manual.MANUAL,"--recover",token,fail="manual_recovery_conflict")
+                self.assertEqual(self.table.read_bytes(),before+b"concurrent")
+                self.table.write_bytes(before)
+                reply = self.cli(*manual.MANUAL,"--recover",token)
                 self.assertEqual((self.folder1/"manual/accession.json").exists(),point=="committed")
+                self.assertEqual(self.cli("resume",*manual.SID)["state"],"doing")
+                if point=="committed":
+                    self.assertFalse(reply["archive_pending"])
+                    self.ev=self.folder1/"manual/test.log"
+                    self.ev.write_text("恢复后按原条件复验")
+                    manual.fixture.Lifecycle.capture(self)
+                    key=self.cli("resume",*manual.SID)["continuation"]["review_id"]
+                    self.host["acceptance"]={key:dict(**old.PEER,verified=True,subject="清单第七版",
+                                                       items=["R1"],unresolved=[])}
+                    self.save()
+                    self.assertEqual(self.cli("finish",*manual.SID)["candidate"],{})
+                    (self.root/reply["archive"]/"committed").write_text("changed")
+                    self.cli("resume",*manual.SID,fail="manual_recovery_archive_drift")
 
     def test_C2_change_at_preview_and_at_write(self):
         policy=self.root/".sge/project-rules.json"

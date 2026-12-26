@@ -78,6 +78,17 @@ def read(root, sid, row):
     folder = safe(board.batch(root, sid), "manual")
     file = safe(folder, "accession.json")
     rec = load(file)
+    for archive in folder.glob(".recovered-*"):
+        token = archive.name[len(".recovered-"):]
+        intent = load(safe(archive, "intent.json"))
+        require(not archive.is_symlink() and intent["task"] == sid and pin(intent) == token
+                and intent["approval"] == rec["approval"]
+                and intent["preview"] == pin(rec["preview"])
+                and set(inventory(archive)) <= {"intent.json","committed"},
+                "manual_recovery_archive_drift")
+        marker = safe(archive,"committed")
+        if marker.exists():
+            require(marker.read_text() == token, "manual_recovery_archive_drift")
     old = rec["preview"]
     host = ledger(root)
     doc = sources(root, sid, old["current"], old["actor"], host)
@@ -270,7 +281,15 @@ def recover(root, args):
             path = folder/sub
             if path.is_dir() and not any(path.iterdir()):
                 path.rmdir()
-    archive = safe(root, "Dashboard/.recovered-"+token)
+    # 在办接续已有专属证据目录。恢复归档不能成为新的产品改动，
+    # 更不能修改尚未接续的原目录或已经封存的完成凭据。
+    active = (safe(root, prefix+"accession.json").is_file()
+              and not safe(root, prefix+"completion.json").exists())
+    name = (prefix if active else "Dashboard/") + ".recovered-" + token
+    archive = safe(root, name)
     require(not archive.exists(), "recovery_archive_exists")
     tx.rename(archive)
-    return dict(status="recovered", transaction=token, may_publish=False)
+    _sync(archive.parent)
+    _sync(tx.parent)
+    return dict(status="recovered", transaction=token, archive=name,
+                archive_pending=not active, may_publish=False)
