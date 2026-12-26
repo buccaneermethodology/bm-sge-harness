@@ -154,6 +154,10 @@ def begin(root, source, shared, identities, args):
                baseline=data["baseline"], rules=lifecycle.rule_hash(source), plan=plan,
                origin_kind="manual", checks=doc["checks"], failures=doc["failures"], preview=data, historical_start=None, continued_at=board.now(), approval=proof)
     dest = board.batch(root,sid)
+    from . import scope
+    if scope.host(root,sid)[0]:
+        scope.initialize(root,rec,journal.scope(rec))
+        scope.stamp(root,rec)
     state = journal.read(dest, rec)
     pages = journal.pages(rec, state)
     pages.update({"accession.json": encoded(rec), "original/row.txt": bytes.fromhex(data["row_bytes"]),
@@ -199,7 +203,7 @@ def publish(root, lines, rows, rec, state, files, done=False):
     original = table.read_bytes()
     require(original.decode().splitlines() == lines, "manual_table_changed")
     row[3] = "done" if done else "doing"
-    row[6] = "按需跟进" if done else board.cell(journal.handover(rec, state))
+    row[6] = journal.next_cell(rec,state,done)
     row[7] = journal.pointer(rec, state, done)
     raw = original.splitlines(keepends=True)
     raw[i] = ("| "+" | ".join(row)+" |\n").encode()
@@ -217,6 +221,9 @@ def publish(root, lines, rows, rec, state, files, done=False):
     tx.mkdir()
     intent = dict(task=sid, ops=ops, epoch=rec["preview"]["epoch"], source=pin(host["manual"][sid]),
                   approval=rec["approval"], preview=pin(rec["preview"]), actor=rec["builder"])
+    if "boundary" in state:
+        from . import scope
+        intent["authority"]=pin(scope.host(root,sid)[0])
     _put(tx/"intent.json", encoded(intent).hex())
     _sync(tx.parent)
     for name, before, after in ops:
@@ -228,6 +235,8 @@ def publish(root, lines, rows, rec, state, files, done=False):
     folder, stored = read(root, sid, row)
     lifecycle.verify_pages(folder, stored, row)
     current(root, stored, transaction=True)
+    if "authority" in intent:
+        require(intent["authority"]==pin(scope.host(root,sid)[0]),"scope_authorization_changed")
     require(host == ledger(root), "manual_authorization_changed")
     _put(tx/"committed", pin(intent).encode().hex())
     for name in ("intent.json","committed"):
@@ -248,6 +257,9 @@ def recover(root, args):
     require(intent["source"] == pin(host["manual"][sid]) and
             intent["approval"] == approval(host,intent["preview"],intent["actor"]),
             "manual_recovery_source_changed")
+    if "authority" in intent:
+        from . import scope
+        require(intent["authority"]==pin(scope.host(root,sid)[0]),"scope_authorization_changed")
     ops = intent["ops"]
     prefix = changes.BATCH+"Goal-"+sid+"/manual/"
     require(ops and ops[-1][0] == changes.SESSION and len({n for n,_,_ in ops}) == len(ops),

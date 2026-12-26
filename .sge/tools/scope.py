@@ -1,0 +1,532 @@
+"""从委托原件到独立可失败的断言。受信宿主提供原件和身份，候选只提供观察。"""
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import changes
+from .common import digest, encoded, load, require, safe
+from .verification import pin, policy, tree_id
+
+METHODS = {"static", "mock", "local_runtime", "real_runtime", "approved_equivalent"}
+LAYERS = {"local", "task", "business", "release"}
+KEY = re.compile(r"[\w.-]{1,100}")
+SHA = re.compile("[a-f0-9]{64}")
+
+
+def instant(value):
+    t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    require(t.tzinfo == timezone.utc, "scope_utc_required")
+    return t
+
+
+def fields(obj, names):
+    for name in names.split():
+        require(isinstance(obj.get(name), str) and obj[name].strip(), "scope_field: " + name)
+
+
+def keys(seq):
+    require(isinstance(seq, list) and all(KEY.fullmatch(k) for k in seq)
+            and len(set(seq)) == len(seq), "invalid_or_duplicate_reference")
+    return set(seq)
+
+
+def index(seq):
+    keys([r["id"] for r in seq])
+    return {r["id"]: r for r in seq}
+
+
+def signal(*texts):
+    """提示 Agent 反查原意。宿主给出的原题始终优先，不靠长度、页数或验收项数。"""
+    text = "\n".join(t for t in texts if t)
+    return bool(re.search(r"附件|附图|随附|见图|需求书|按.{0,8}(?:文档|规格|清单|原图|说明书)|"
+                          r"\b(?:attached|attachments?|specification|pdf)\b|\.(?:pdf|docx?|xlsx?)\b|"
+                          r"(?:只读|禁止|不得|不能|应当|必须|分别|支持|允许|实现)[^。\n]{1,50}"
+                          r"(?:、|以及|并且|同时|且不得|和禁止)|(?:只读|权限).{0,30}(?:与|和|及|或)|"
+                          r"(?:confirm|allow|deny|read.only).{0,50}(?: and | or |,)", text, re.I))
+
+
+def host(root, sid):
+    name = os.getenv("SGE_SCOPE_LEDGER")
+    if not name:
+        return {}, None
+    path = Path(name)
+    require(path.is_absolute() and path.resolve() == path and path.is_file()
+            and path.stat().st_nlink == 1 and root not in path.parents
+            and Path(__file__).resolve().parents[2] not in path.parents, "external_scope_ledger_required")
+    data = load(path)
+    require(data["version"] == 2 and data["tree"] == tree_id(root), "scope_wrong_tree")
+    require(sid in data["tasks"], "scope_request_missing: "+sid)
+    return data["tasks"][sid], path.parent
+
+
+def request(rec):
+    return pin([rec["id"], rec["goal"], rec["plan"]["criteria"], rec["plan"]["source"]])
+
+
+def checked_scope(doc, rec, parents):
+    """强制双向覆盖，逐项绑定相关页段、版本、上下文与依赖。"""
+    require(doc["task_id"] == rec["id"] and type(doc["revision"]) is int and doc["revision"] > 0
+            and doc["mode"] in ("full","local_only","unknown")
+            and isinstance(doc["limits"],list) and all(isinstance(t,str) for t in doc["limits"]),
+            "scope_header")
+    fields(doc,"mode_basis owner")
+    sources, segments, assertions = map(index, (doc["sources"],doc["segments"],doc["requirements"]))
+    require(keys(doc["source_ids"]) == set(sources) and len([s for s in sources.values()
+            if s["kind"] == "user_goal"]) == 1, "scope_origin_required")
+    for s in sources.values():
+        fields(s,"issuer thread turn at ref locator sha verified_by verification_ref")
+        instant(s["at"])
+        require(s["kind"] in ("user_goal","attachment","decision") and SHA.fullmatch(s["sha"])
+                and not Path(s["ref"]).is_absolute() and ".." not in Path(s["ref"]).parts
+                and ((s["kind"] == "user_goal" and s["parent_id"] is None) or
+                     (s["kind"] != "user_goal" and sources[s["parent_id"]]["kind"] == "user_goal"))
+                and any(q["source_id"] == s["id"] for q in segments.values()), "scope_source")
+    require(sources[segments[doc["mode_basis"]]["source_id"]]["kind"] in ("user_goal","decision"),
+            "scope_basis")
+    for k, seg in segments.items():
+        fields(seg,"reason locator")
+        d = seg["disposition"]
+        ids = keys(seg["assertion_ids"])
+        require(seg["source_sha"] == sources[seg["source_id"]]["sha"] and
+                d in ("required","optional","context","unresolved","excluded")
+                and (ids if d == "required" else not ids)
+                and ids == {a for a,r in assertions.items() if k in r["segment_ids"]},
+                "segment_unmapped: "+k)
+        if d == "excluded":
+            require(sources[seg["decision_id"]]["kind"] == "decision", "exclusion_authority")
+    bindings = {}
+    visiting = set()
+
+    def bind(k):
+        if k in bindings:
+            return bindings[k]
+        require(k not in visiting and k in assertions, "scope_dependency: "+k)
+        visiting.add(k)
+        a = assertions[k]
+        fields(a,"scenario actor precondition input_ref expected negative owner")
+        loc = keys(a["segment_ids"])
+        layers = keys(a["required_for"])
+        methods = keys(a["methods_allowed"])
+        require(loc and loc <= segments.keys() and a["parent_id"] in parents and
+                a["parent_id"].startswith(("R","P-","M","F")) and methods and methods <= METHODS
+                and layers and layers <= LAYERS and a["independence"] in ("required","optional","none"),
+                "invalid_assertion: "+k)
+        if "business" in layers and "task" in layers:
+            require(methods <= {"real_runtime","approved_equivalent"}, "business_method: "+k)
+        deps = {i:bind(i) for i in sorted(keys(a["depends_on"]))}
+        facts = [[i, segments[i]["source_id"],segments[i]["source_sha"],segments[i]["locator"]]
+                 for i in sorted(loc)]
+        bindings[k] = pin([rec["id"],k,facts,a,deps])
+        visiting.remove(k)
+        return bindings[k]
+
+    for k in assertions:
+        bind(k)
+    return bindings
+
+
+def intake(root, rec, parents, original=None):
+    ledger, _ = host(root, rec["id"])
+    if ledger:
+        require(ledger["request"] == request(rec), "scope_request_mismatch")
+        doc = ledger.get("scope")
+        if doc:
+            checked_scope(doc,rec,parents)
+            require(doc["revision"] == 1 and doc["previous"] is None, "scope_first_revision")
+            return doc
+    packet = (rec["plan"].get("predecessor") or {}).get("packet", {})
+    strict = ledger or packet.get("trace_required") or signal(rec["goal"], rec["plan"]["source"],
+                            original, *rec["plan"]["criteria"])
+    return dict(task_id=rec["id"], inline=not strict, revision=0, previous=None,
+                origin=request(rec), mode="unknown" if strict else "full", owner=rec["builder"])
+
+
+def initialize(root, rec, parents, original=None):
+    doc = intake(root,rec,parents,original)
+    rec.update(scope_version=2,scope_root=pin(doc),intent=doc)
+    rec["plan"]["version"] = 2
+
+
+def current_scope(rec, events):
+    doc = rec["intent"]
+    for e in events:
+        if e.get("revision"):
+            doc = e["revision"]
+    return doc
+
+
+def revision(old, new, rec, parents):
+    require(new["previous"] == pin(old) and new["revision"] == old["revision"]+1,
+            "scope_revision_conflict")
+    after = checked_scope(new,rec,parents)
+    if not old["revision"]:
+        return
+    before = checked_scope(old,rec,parents)
+    change = new["decision"]
+    fields(change,"id source_id action reason loss effective_at authority_ref")
+    instant(change["effective_at"])
+    action = change["action"]
+    require(action in {"add","replace","defer","remove","revoke","restore"} and
+            index(new["sources"])[change["source_id"]]["kind"] == "decision"
+            and change["from_revision"] == old["revision"], "scope_decision_required")
+    affected = keys(change["affected_ids"])
+    diff = {k for k in set(before)|set(after) if before.get(k)!=after.get(k)}
+    require(affected and diff <= affected <= set(before)|set(after) and
+            (action != "add" or before.keys() <= after.keys()) and
+            (action not in ("defer","remove") or before.keys()-after.keys()), "scope_decision_coverage")
+    if action == "defer":
+        fields(change,"successor owner")
+    if action in ("restore","revoke"):
+        fields(change,"supersedes")
+
+
+def candidate(root,rec,ledger):
+    return dict(repo_id=ledger.get("repo_id",rec["baseline"]["head"]),tree_id=tree_id(root),
+                commit=changes.head(root),diff_sha=pin(changes.task_delta(root,rec)),
+                artifact_sha=ledger.get("artifact_sha"),install_epoch=changes.identity(root,".sge-adoption/HEAD"),
+                policy_sha=policy(root))
+
+
+def context(root,rec,doc):
+    """保存可重放的核验结果。收尾时必须再次从受信通道读取。"""
+    ledger, base = host(root,rec["id"])
+    now = datetime.now(timezone.utc)
+    result = dict(at=now.isoformat(), candidate=candidate(root,rec,ledger), approved={},
+                  invalid=[],valid_until=None,authority=None)
+    if doc.get("inline"):
+        if ledger:
+            result["invalid"].append("original_changed")
+        return result
+    if not ledger or not doc["revision"]:
+        result["invalid"].append("original_unknown")
+        return result
+    if ledger["request"] != request(rec) or ledger.get("scope") != doc:
+        result["invalid"].append("original_changed")
+    result["authority"] = pin([ledger.get(k) for k in ("request","scope","receipt","status","valid_until")])
+    if ledger.get("status") != "verified" or not ledger.get("receipt"):
+        result["invalid"].append("original_unverified")
+    for s in doc["sources"]:
+        path = safe(base,s["ref"])
+        require(root not in path.parents, "external_source_required")
+        if not path.is_file() or path.stat().st_nlink != 1 or digest(path.read_bytes()) != s["sha"]:
+            result["invalid"].append("source_changed:"+s["id"])
+    until = ledger.get("valid_until")
+    if until and instant(until) <= now:
+        result["invalid"].append("original_expired")
+    times = [until] if until else []
+    for key, proof in ledger.get("attestations",{}).items():
+        require(SHA.fullmatch(key), "invalid_attestation")
+        fields(proof,"actor role receipt")
+        end = proof.get("valid_until")
+        if proof.get("status") == "verified" and (not end or instant(end)>now):
+            result["approved"][key] = proof
+            if end:
+                times.append(end)
+    result["valid_until"] = min(times,key=instant,default=None)
+    return result
+
+
+def approved(row, ctx, actor):
+    proof = ctx["approved"].get(pin(row), {})
+    return (proof.get("actor") == row[actor] and proof.get("role") == row["role"])
+
+
+def target(doc, candidate_sha):
+    return pin([pin(doc), candidate_sha])
+
+
+def facts(dest, rec, state, doc, bindings):
+    """收集所有版本和反例。相同标识不能覆盖已有观察。"""
+    from .journal import evidence
+    seen, failures, observations, reviews, carries = {}, {}, [], [], {}
+    versions = {}
+    retired = set()
+    deferred = {}
+    decisions = {}
+    current = rec["intent"]
+    mapping = checked_scope(current,rec,state["items"]) if current["revision"] else {}
+    for event in state["events"]:
+        if "revision" in event:
+            new = event["revision"]
+            revision(current,new,rec,state["items"])
+            change = new.get("decision")
+            if current["revision"]:
+                require(change["id"] not in decisions, "duplicate_decision")
+                affected = set(change["affected_ids"])
+                if change["action"] in ("restore","revoke"):
+                    old = decisions[change["supersedes"]]
+                    require(affected == set(old["affected_ids"]), "decision_target_mismatch")
+                    if old["action"] == "defer":
+                        require(affected <= index(new["requirements"]).keys(), "restore_missing")
+                decisions[change["id"]] = change
+                if change["action"] == "defer":
+                    deferred[change["id"]] = affected - index(new["requirements"]).keys()
+                elif change["action"] in ("restore","revoke"):
+                    deferred.pop(change["supersedes"],None)
+                retired.update(i["id"] for i in observations if i["assertion_id"] in affected)
+                versions.update({k:pin(current) for k in affected})
+            current = new
+            mapping = checked_scope(current,rec,state["items"])
+        if event["kind"] != "trace":
+            continue
+        for typ in ("observations","reviews","carry"):
+            for row in event["data"].get(typ,[]):
+                key = row["id"]
+                require(KEY.fullmatch(key) and key not in seen, "duplicate_trace_id: "+key)
+                seen[key] = row
+                require(instant(row["at"]) <= instant(event["verification"]["at"]), "future_observation")
+                fields(row,"evidence_ref evidence_sha")
+                require(evidence(dest,row["evidence_ref"]) == row["evidence_sha"],"trace_evidence_drift")
+                if typ == "reviews":
+                    fields(row,"who role target_sha")
+                    require(row["kind"] in ("design","independent_acceptance","business_approval","release_authority")
+                            and row["verdict"] in ("pending","changes","accepted","revoked")
+                            and row["assertion_ids"] and keys(row["assertion_ids"]) <= mapping.keys()
+                            and SHA.fullmatch(row["target_sha"]), "scope_review")
+                    if row["verdict"]=="revoked" or row.get("resolves"):
+                        prior = seen[row["resolves"]]
+                        require(prior in reviews and prior["kind"] == row["kind"]
+                                and set(prior["assertion_ids"]) == set(row["assertion_ids"])
+                                and prior["target_sha"] == row["target_sha"], "review_reference")
+                    reviews.append(row)
+                    continue
+                a = row["assertion_id"]
+                require(row["binding"] == mapping[a] and SHA.fullmatch(row["candidate_sha"]),
+                        "scope_binding_mismatch: "+a)
+                if typ == "carry":
+                    fields(row,"who role reason diff_ref original_id previous_binding")
+                    old = seen[row["original_id"]]
+                    require(old in observations and old["assertion_id"] == a and old["result"] == "pass"
+                            and row["previous_binding"] == old["binding"]
+                            and row["who"].casefold() not in (rec["builder"].casefold(),old["actor_id"].casefold()),
+                            "invalid_carry")
+                    carries[old["id"]] = row
+                    continue
+                fields(row,"actor_id role method entry input_sha expected_sha actual locator")
+                spec = index(current["requirements"])[a]
+                require(row["method"] in METHODS and row["result"] in ("pass","fail","blocked","not_run")
+                        and SHA.fullmatch(row["input_sha"]) and row["expected_sha"] == pin(spec["expected"]),
+                        "invalid_observation: "+a)
+                if row["retry_of"]:
+                    previous = failures[row["retry_of"]]
+                    fields(row,"repair")
+                    require(row["result"] == "pass" and all(previous[k] == row[k] for k in
+                            ("assertion_id","entry","input_sha","expected_sha","role"))
+                            and previous["evidence_sha"] != row["evidence_sha"]
+                            and previous["evidence_ref"] != row["evidence_ref"],"unmatched_scope_retest")
+                if row["result"] in ("fail","blocked"):
+                    failures[key] = row
+                observations.append(row)
+    return (observations, reviews, carries, retired, failures, decisions,
+            sorted(set().union(*deferred.values())))
+
+
+def evaluate(dest,rec,state,ctx):
+    """纯粹按指定时点、事件链和候选判定。读表不承接旧布尔值。"""
+    doc = current_scope(rec,state["events"])
+    sha = pin(ctx["candidate"])
+    parents = state["items"]
+    result = dict(task_id=rec["id"],scope_root=pin(doc),head=state["head"],candidate_sha=sha,
+                  mode=doc["mode"],valid_until=ctx["valid_until"],original_ids=[],active_ids=[],
+                  deferred_ids=[],unresolved_ids=[],results={},blockers=list(ctx["invalid"]),
+                  owner=doc["owner"],local="unknown",independent="unknown",business_test="unknown",
+                  business_approval="unknown",release="not_published",may_publish=False,
+                  evidence_index={},bindings={},local_passed=0,decision_history={},
+                  review_target=target(doc,sha),source_index=doc.get("sources",[]))
+    blockers = result["blockers"]
+    blockers.extend(state["pending"])
+    if state["events"] and state["events"][-1]["kind"] == "note":
+        result["owner"] = state["events"][-1]["owner"]
+    if doc.get("inline"):
+        result["original_ids"] = ["R"+str(n+1) for n in range(len(rec["plan"]["criteria"]))]
+        for k,v in parents.items():
+            if v["status"]=="deferred":
+                result["deferred_ids"].append(k)
+            if v["status"] not in ("deferred","replaced"):
+                result["active_ids"].append(k)
+                result["results"][k] = {"task":v["status"]}
+                if v["status"]=="passed":
+                    result["local_passed"] += 1
+                    result["evidence_index"][k] = v["evidence"]
+        if any(e["kind"] == "amend" and signal(e.get("accept"),e["source"]) for e in state["events"]):
+            blockers.append("original_unknown")
+        result["local"] = "passed" if not blockers else "partial" if result["local_passed"] else "unknown"
+    elif doc["revision"]:
+        bindings = checked_scope(doc,rec,parents)
+        obs, reviews, carries, retired, failures, decisions, deferred = facts(dest,rec,state,doc,bindings)
+        specs = index(doc["requirements"])
+        first = next(d for d in [rec["intent"]]+[e["revision"] for e in state["events"] if "revision" in e]
+                     if d["revision"])
+        result.update(bindings=bindings,original_ids=sorted(index(first["requirements"])),
+                      active_ids=sorted(specs),deferred_ids=deferred,decision_history=decisions,
+                      unresolved_ids=sorted(s["id"] for s in doc["segments"] if s["disposition"]=="unresolved"))
+        blockers.extend(result["unresolved_ids"])
+        active = {a["parent_id"] for a in specs.values() if "task" in a["required_for"]}
+        require(not any(p not in parents or parents[p]["status"] in ("deferred","replaced")
+                        for p in active), "scope_parent_inactive")
+        if not active or doc["mode"] == "unknown":
+            blockers.append("scope_empty_or_unknown")
+        for k,v in parents.items():
+            if k.startswith(("R","P-")) and k not in active and v["status"] not in ("deferred","replaced"):
+                blockers.append("unmapped:"+k)
+        people = {rec["builder"].casefold()} | {o["actor_id"].casefold() for o in obs}
+        people.update(e["owner"].casefold() for e in state["events"] if e["kind"]=="record")
+        valid = [r for r in reviews if r["target_sha"] == result["review_target"]
+                 and approved(r,ctx,"who") and r["who"].casefold() not in people]
+        resolved = {r["resolves"] for r in valid if r.get("resolves")}
+        def accepted(k,kind):
+            relevant = [r for r in valid if r["kind"] == kind and k in r["assertion_ids"]
+                        and r["id"] not in resolved]
+            return (any(r["verdict"] == "accepted" for r in relevant)
+                    and not any(r["verdict"] == "changes" for r in relevant))
+        passed, stale, unverified, locators = {}, set(), set(), {}
+        for o in obs:
+            a = o["assertion_id"]
+            result["evidence_index"][o["id"]] = [a,o["evidence_ref"],o["locator"],o["result"]]
+            if a not in specs:
+                continue
+            carry = carries.get(o["id"])
+            reused = (carry and approved(carry,ctx,"who") and carry["binding"]==bindings[a]
+                      and carry["candidate_sha"] == sha and a not in deferred)
+            if not reused and (o["id"] in retired or o["binding"]!=bindings[a] or o["candidate_sha"]!=sha):
+                stale.add(a)
+                continue
+            spec = specs[a]
+            if o["result"]!="pass":
+                continue
+            where = (o["evidence_sha"],o["locator"])
+            if (not approved(o,ctx,"actor_id") or o["role"]!=spec["actor"]
+                    or o["method"] not in spec["methods_allowed"] or locators.get(where,a)!=a):
+                unverified.add(a)
+                continue
+            locators[where] = a
+            passed.setdefault(a,set()).add(o["method"])
+            if o["retry_of"]:
+                failures.pop(o["retry_of"],None)
+        required, business, local = [], [], []
+        def assess(k):
+            if k in result["results"]:
+                return result["results"][k]
+            spec = specs[k]
+            layers = spec["required_for"]
+            reasons = []
+            left = [f for f in failures.values() if f["assertion_id"]==k and
+                    f["expected_sha"] == pin(spec["expected"])]
+            if any(f["result"]=="fail" for f in left):
+                reasons.append("unresolved_failure")
+            if k in stale and k not in passed:
+                reasons.append("stale")
+            if any(f["result"]=="blocked" for f in left) or (k in unverified and k not in passed):
+                reasons.append("blocked")
+            if k not in passed:
+                reasons.append("missing")
+            if any(assess(dep)["status"]!="passed" for dep in spec["depends_on"]):
+                reasons.append("dependency")
+            if spec["independence"]=="required":
+                ok = accepted(k,"independent_acceptance")
+                required.append(ok)
+                if not ok:
+                    reasons.append("independent_pending")
+            status = reasons[0] if reasons else "passed"
+            row = dict(status=status,reasons=reasons,owner=spec["owner"],entry=spec["scenario"],
+                       negative=spec["negative"],expected=spec["expected"],segments=spec["segment_ids"])
+            if "local" in layers:
+                row["local"] = status
+                local.append(status)
+            if "business" in layers:
+                row["business"] = status if passed.get(k,set()) & {"real_runtime","approved_equivalent"} else "missing"
+                business.append(row["business"])
+            if "release" in layers:
+                row["release"] = status if accepted(k,"release_authority") else "unknown"
+            if "task" in layers:
+                row["task"] = status
+                if reasons:
+                    blockers.append(k)
+            result["results"][k] = row
+            return row
+        for k in sorted(specs):
+            assess(k)
+        def outcome(rows):
+            if "unresolved_failure" in rows:
+                return "failed"
+            if not rows or set(rows)=={"missing"}:
+                return "unknown"
+            return "passed" if set(rows)=={"passed"} else "partial"
+        result.update(local=outcome(local),local_passed=local.count("passed"),business_test=outcome(business),
+                      independent=("passed" if all(required) else "pending") if required else
+                                  "not_required" if all(a["independence"]=="none" for a in specs.values()) else "unknown")
+        if business and all(accepted(k,"business_approval") for k,a in specs.items() if "business" in a["required_for"]):
+            result["business_approval"]="passed"
+    if not result["active_ids"]:
+        blockers.append("no_active_scope")
+    result["can_finish"] = not blockers
+    result["next"] = ("补核 "+str(blockers[0]) if blockers else "按原约定核对收尾")
+    if state["events"] and state["events"][-1]["kind"] == "note":
+        result["next"] = state["events"][-1]["next"]
+    result["decision_sha"] = pin(result)
+    result["evaluated_at"] = ctx["at"]
+    return result
+
+
+def stamp(root,rec,event=None,events=()):
+    doc = current_scope(rec,events)
+    if event is not None:
+        doc = event.get("revision",doc)
+    (event if event is not None else rec)["verification"] = context(root,rec,doc)
+
+
+def attach(dest,rec,state):
+    if rec.get("scope_version") == 2:
+        ctx = (state["events"] or [rec])[-1]["verification"]
+        state["boundary"] = evaluate(dest,rec,state,ctx)
+    return state
+
+
+def live(root,dest,rec,state):
+    if "boundary" not in state:
+        return dict(mode="unknown",reason="历史记录缺少分项依据",can_finish=False,may_publish=False)
+    doc = current_scope(rec,state["events"])
+    ctx = context(root,rec,doc)
+    b = evaluate(dest,rec,state,ctx)
+    if b["decision_sha"] != state["boundary"]["decision_sha"]:
+        b["projection_changed"] = True
+        b["can_finish"] = False
+    return b
+
+
+def summary(b):
+    mode = {"local_only":"仅本地","full":"原定范围","unknown":"原意待核"}[b["mode"]]
+    review = {"unknown":"独验未核","pending":"独验待核","not_required":"独验不要求","passed":"独验已核"}
+    business = {"passed":"业务实测通过","partial":"业务部分已测","unknown":"业务未验","failed":"业务实测失败"}
+    approval = "业务已批准" if b["business_approval"]=="passed" else "业务批准未核"
+    return (f"{mode} · 本地通过 {b['local_passed']} 项 · {business[b['business_test']]} · "
+            f"{approval} · {review[b['independent']]} · 未发布 · 外发另核 · 责任 {b['owner']}")
+
+
+def trace(root, dest, rec, state, args):
+    require(rec.get("scope_version")==2, "scope_v2_required")
+    old = current_scope(rec,state["events"])
+    event = dict(kind="trace",owner=args.owner or rec["builder"],previous=state["head"],data={})
+    if args.sync:
+        ledger,_ = host(root,rec["id"])
+        doc = ledger["scope"]
+        require(ledger["request"] == request(rec) and not context(root,rec,doc)["invalid"],
+                "scope_source_unverified")
+        if old != doc:
+            revision(old,doc,rec,state["items"])
+            event["revision"] = doc
+    if args.file:
+        data = load(args.file)
+        require(data and set(data) <= {"observations","reviews","carry"} and
+                all(isinstance(v,list) for v in data.values()), "invalid_scope_event")
+        known = {r["id"]:r for e in state["events"] for group in e.get("data",{}).values() for r in group}
+        for key,row in index([r for seq in data.values() for r in seq]).items():
+            require(key not in known or known[key]==row,"duplicate_trace_id")
+        event["data"] = {k:[r for r in v if r["id"] not in known] for k,v in data.items()}
+    require(args.sync or args.file,"trace_data_required")
+    require(event.get("revision",old)["revision"],"scope_origin_required")
+    if "revision" not in event and not any(event["data"].values()):
+        if not live(root,dest,rec,state).get("projection_changed"):
+            return None
+    return event

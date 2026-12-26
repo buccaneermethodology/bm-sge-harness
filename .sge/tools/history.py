@@ -144,6 +144,10 @@ def verify(root, source, skills, config, rows, sid, host, upgrades, state, final
     if old:
         archive = origin(root,host,sid,row,record,candidate)
         review_current(root,host,sid,record,archive,candidate)
+    if "boundary" in state and not record["intent"].get("inline"):
+        from . import scope
+        b = scope.live(root,dest,record,state)
+        require(b["can_finish"],"current_scope_invalid: "+sid)
     journal.validate_targets(root,dest,record,state,historical=True)
     lifecycle.limits(root,config,record,candidate,final["kb"],state)
     lifecycle.validate_contract(root,skills,record)
@@ -242,6 +246,9 @@ def authorize_active(root, source, rec, state, delta, operation):
     require(host, "rules_changed: current_review_required")
     check_install(root,host)
     key = pin([rec,state["head"],delta,operation,epoch(root,host)])
+    if "boundary" in state and not rec["intent"].get("inline"):
+        from . import scope
+        key=pin([key,state["boundary"]["decision_sha"],scope.host(root,rec["id"])[0]])
     proof = host.get("reassessment",{}).get(key)
     require(proof and proof["task"] == rec["id"] and proof["operation"] == operation
             and proof["verified"] is True and not proof["missing"]

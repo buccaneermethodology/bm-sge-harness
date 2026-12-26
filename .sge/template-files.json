@@ -210,6 +210,8 @@
   ".sge/tools/review_cards.py",
   ".sge/tools/reviews.py",
   ".sge/tools/routing.py",
+  ".sge/tools/scope.py",
+  ".sge/tools/scope_transaction.py",
   ".sge/tools/semantic_review.py",
   ".sge/tools/signing.py",
   ".sge/tools/skills.py",
