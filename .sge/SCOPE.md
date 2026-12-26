@@ -34,6 +34,6 @@ python3 .sge/sge.py check
 
 ## 故障和版本
 
-普通任务中断先停止写入，核对锁与真实进程，备份主表、整个任务目录和 Dashboard/.scope-transaction。受信维护者按旧头、受影响操作、批准和当前文件逐件核对 intent.json，确认后传入该 JSON 的 pin 给 `python3 .sge/sge.py recover-scope --transaction 摘要`。未提交事务恢复原字节，已提交事务核对末态。冲突停写，不抢锁。归档位置见 archive，archive_pending 为真需另行交接。人工接续继续走[原专用事务](COMPATIBILITY.md)，不得补写历史开工。
+普通任务中断先停止写入，核对锁与真实进程，备份主表、整个任务目录和 Dashboard/.scope-transaction。清理中断另保留 Dashboard/.scope-transaction.committed 作为完整提交凭据。它存在时以它为原件，禁止升级或继续写入。受信维护者按旧头、受影响操作、批准和当前文件逐件核对 intent.json，确认后传入该 JSON 的 pin 给 `python3 .sge/sge.py recover-scope --transaction 摘要`。未提交事务恢复原字节，已提交事务核对末态。冲突停写，不抢锁。归档位置见 archive，archive_pending 为真需另行交接。人工接续继续走[原专用事务](COMPATIBILITY.md)，不得补写历史开工。
 
 升级前保存历史与未提交差异。新开工计划版本为 2。旧记录保留原判据，分项未知，不能凭旧 local 字段缩小目标。回退前冻结写入并保存全部新记录。旧版拒绝新版计划时保留只读，恢复兼容读者后再继续，不删除标记或事件。工具升级、业务确认与发行分别核验。

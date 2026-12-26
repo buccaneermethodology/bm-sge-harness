@@ -515,7 +515,9 @@ def _verify_backup(target, revision, changes):
 
 def _commit(target, head, previous, base, changes, rollback, *, verify=None):
     store = _path(target, STORE)
-    if any(_path(target, n).exists() for n in ("Dashboard/.session-lock","Dashboard/.manual-transaction")):
+    if any(_path(target, n).exists() for n in ("Dashboard/.session-lock","Dashboard/.manual-transaction",
+                                              "Dashboard/.manual-transaction.committed",
+                                              "Dashboard/.scope-transaction","Dashboard/.scope-transaction.committed")):
         raise ValueError("看板写入或恢复尚未完成")
     if head is None:
         store.mkdir(mode=0o700)
@@ -529,7 +531,9 @@ def _commit(target, head, previous, base, changes, rollback, *, verify=None):
     revision = None
     try:
         _check_store(target)
-        if any(_path(target, n).exists() for n in ("Dashboard/.session-lock","Dashboard/.manual-transaction")):
+        if any(_path(target, n).exists() for n in ("Dashboard/.session-lock","Dashboard/.manual-transaction",
+                                              "Dashboard/.manual-transaction.committed",
+                                              "Dashboard/.scope-transaction","Dashboard/.scope-transaction.committed")):
             raise ValueError("看板写入或恢复尚未完成")
         if _read(target, STORE + "/HEAD") != head:
             raise ValueError("基线已改变，请重新预览")

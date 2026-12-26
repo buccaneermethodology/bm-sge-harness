@@ -336,3 +336,33 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
                    evidence_ref="test.log",evidence_sha=first["evidence_sha"])
         self.trace(carry,kind="carry")
         self.assertEqual(self.blocked()["blockers"],["reject"])
+
+    def test_committed_cleanup_and_install_lock(self):
+        self.prepare()
+        self.begin()
+        code="""import sys,runpy
+from pathlib import Path
+sys.path.insert(0,'.sge')
+unlink=Path.unlink
+def fault(path,*a,**kw):
+    if path.name=='.scope-transaction.committed': raise ValueError('cleanup_interrupted')
+    return unlink(path,*a,**kw)
+Path.unlink=fault
+runpy.run_path('.sge/sge.py',run_name='__main__')"""
+        r=subprocess.run([sys.executable,"-B","-c",code,"note",*ID,"--next","按原号复查"],
+                         cwd=self.root,env=self.env,capture_output=True)
+        self.assertIn(b"cleanup_interrupted",r.stdout)
+        self.cli("resume",*ID,fail="scope_recovery_required")
+        marker=self.root/"Dashboard/.scope-transaction.committed"
+        self.assertTrue(marker.is_file())
+        token=pin(load(marker))
+        from tools import adoption
+        with self.assertRaisesRegex(ValueError,"恢复尚未完成"):
+            adoption._commit(self.root,None,None,{},[],False)
+        raw=self.table.read_bytes()
+        self.table.write_bytes(raw+b"concurrent\n")
+        self.cli("recover-scope","--transaction",token,fail="scope_recovery_conflict")
+        self.table.write_bytes(raw)
+        result=self.cli("recover-scope","--transaction",token)
+        self.assertFalse(result["archive_pending"])
+        self.assertIn("按原号复查",self.cli("resume",*ID)["next"])

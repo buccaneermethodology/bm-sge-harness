@@ -221,9 +221,11 @@ def main(args):
     from tools import manual_continuation as manual, scope_transaction as tx
     if cmd == "recover-scope":
         with board.locked(project):
-            require(not safe(project,manual.TX).exists(),"manual_recovery_required")
+            require(not safe(project,manual.TX).exists() and
+                    not safe(project,manual.TX+".committed").exists(),"manual_recovery_required")
+            require(not safe(project,".sge-adoption/lock").exists(),"installation_incomplete")
             return tx.recover(project,args.transaction)
-    require(not safe(project,tx.TX).exists(),"scope_recovery_required")
+    require(not tx.pending(project),"scope_recovery_required")
     if cmd == "continue":
         require(args.manual == bool(args.preview or args.apply or args.recover), "manual_mode_required")
         if args.recover:
@@ -237,7 +239,7 @@ def main(args):
         table_bytes = table.read_bytes()
     if cmd in ("register","start","stage","cancel","continue","trace","record","observe","amend","note","finish") and not getattr(args,"preview",False):
         with board.locked(project):
-            require(not safe(project,tx.TX).exists(),"scope_recovery_required")
+            require(not tx.pending(project),"scope_recovery_required")
             require(not safe(project,manual.TX).exists(), "manual_recovery_required")
             require(not safe(project, ".sge-adoption/lock").exists(), "installation_incomplete")
             require(customization.runtime(SOURCE,project,load(SOURCE/".sge/project.json"),args) == view, "rules_changed")
@@ -246,7 +248,7 @@ def main(args):
         result = dispatch(args, project, config, mode)
     if reading:
         require(table.read_bytes() == table_bytes and not safe(project,"Dashboard/.session-lock").exists()
-                and not safe(project,tx.TX).exists() and not safe(project,manual.TX).exists(), "registry_changed")
+                and not tx.pending(project) and not safe(project,manual.TX).exists(), "registry_changed")
     if cmd in ("budget","receive","audit","trace","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
