@@ -333,13 +333,21 @@ def active(project, source, skills, config, args, identities):
     route = rec["route"]
     args.task_work = route["work"]
     recorded = route.get("skill_sources", {})
-    if route.get("source_snapshot") is not None:
-        require(route["source_snapshot"] == identities, "source_snapshot_drift")
     requested = {k for k, v in recorded.items() if v["source"] == "global"}
     require(requested == set(args.global_skill),
             "task_skill_selection_mismatch: " + ", ".join(sorted(requested)))
     if requested:
         require(all(identities.get(k) == recorded[k] for k in requested), "global_skill_drift")
+    snapshot = route.get("source_snapshot")
+    if snapshot is not None:
+        # 首次未安装且未选用的可选审查不追补进旧任务。原有来源仍逐项核验。
+        observed = dict(identities)
+        review = review_cards.NAME
+        if (review in route.get("optional_unavailable", []) and review not in recorded
+                and review not in snapshot):
+            observed.pop(review, None)
+        require(snapshot == observed, "source_snapshot_drift")
+    if requested:
         board.validate(project, skills, source)
     if args.command == "continue":
         require(row[3] == "doing" and "plan" not in rec, "legacy_open_task_required")

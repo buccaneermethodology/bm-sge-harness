@@ -321,9 +321,11 @@ class BundledSkills(unittest.TestCase):
         for work, expected in (
             (["consult"], CORE[:1]),
             (["repair"], CORE),
-            (["pdi"], CORE + ("pdi",)),
-            (["evaluation"], CORE + ("llm-artifact-evaluator",)),
-            (["pdi", "evaluation", "evaluation", "pdi"], CORE + EXTRAS),
+            (["repair", "pdi"], CORE + ("pdi",)),
+            (["repair", "evaluation"], CORE + ("llm-artifact-evaluator",)),
+            (["pdi"], CORE[:2] + ("pdi",)),
+            (["evaluation"], CORE[:2] + ("llm-artifact-evaluator",)),
+            (["pdi", "evaluation", "evaluation", "pdi"], CORE[:2] + EXTRAS),
             (["repair", "--review-target", "behavior"], CORE + (REVIEW,)),
         ):
             with self.subTest(work=work):
@@ -352,7 +354,7 @@ class BundledSkills(unittest.TestCase):
             )
             self.assertEqual(set(report["skills"]), set(BUNDLED))
             route = self.cli("route", "--work", "evaluation", root=root)
-            self.assertEqual(tuple(route["skills"]), CORE + (EXTRAS[1],))
+            self.assertEqual(tuple(route["skills"]), CORE[:2] + (EXTRAS[1],))
 
 
 @unittest.skipUnless(os.environ.get("BM_SGE_TEST_NETWORK") == "1", "仅在显式联网测试时下载")

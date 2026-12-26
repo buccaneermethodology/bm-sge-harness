@@ -243,10 +243,13 @@ def check_stage(stage):
         and doctor.get("skills") == {k: str(v) for k, v in paths.items()},
         "七项项目技能自检失败",
     )
+    tracked = {"sge-governed-checkpoints", "dashboard-governance"}
     for args, expected in (
         (("repair",), CORE),
-        (("pdi",), CORE | {"pdi"}),
-        (("evaluation",), CORE | {"llm-artifact-evaluator"}),
+        (("repair", "pdi"), CORE | {"pdi"}),
+        (("repair", "evaluation"), CORE | {"llm-artifact-evaluator"}),
+        (("pdi",), tracked | {"pdi"}),
+        (("evaluation",), tracked | {"llm-artifact-evaluator"}),
         (("repair", "--review-target", "behavior"), CORE | {"review-heuristics"}),
     ):
         route = _run(stage, ".sge/sge.py", "route", "--work", *args)
