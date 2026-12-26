@@ -104,6 +104,43 @@ class Scope(unittest.TestCase):
         self.assertFalse((self.batch/"completion.json").exists())
         return result["boundary"]
 
+    def test_default_source_and_display_context(self):
+        from tools.scope import signal
+        for name in ("docs/规则.pdf", "表格.XLSX", "flow.docx", "说明．ＰＤＦ"):
+            for sep in ("", " ", "：", "，", "。"):
+                self.assertTrue(signal("实现"+name+sep+"中规定的行为"))
+        for goal in ("按“规则.pdf”调整标题", "请参照上传的文件执行",
+                     "对照需求.md实现相关约束", "Implement the uploaded brief.",
+                     "无须参考旧附件，按新文件.docx执行", "不得忽略附件要求",
+                     "访客看不见原文，也无法分享", "读者不可修改或删除",
+                     "Guests cannot open or share files.", "Users must verify and save."):
+            with self.subTest(goal=goal):
+                self.assertTrue(signal(goal))
+        for goal in ("把“附件列表”改成“资料”", "修正‘附件’按钮的错字",
+                     "示例.pdf 仅作举例。调整页面边距", "无需阅读附件，只修正按钮标题",
+                     "只改标题", "访客无法编辑", "Guests cannot print.",
+                     "Change the label from 'Attachment' to 'Files'."):
+            with self.subTest(goal=goal):
+                self.assertFalse(signal(goal))
+                self.assertTrue(signal(goal,"另按附件执行"))
+
+    def test_default_attached_name(self):
+        self.args=["start","--goal","实现规则.pdf中规定的要求","--builder","author","--work","implementation"]
+        self.begin()
+        self.assertEqual(self.blocked()["mode"],"unknown")
+        self.assertTrue(self.cli("handoff",*ID)["packet"]["trace_required"])
+
+    def test_default_compound_restriction(self):
+        self.args=["start","--goal","匿名成员看不到金额，也无法修改记录","--builder","author",
+                   "--work","implementation","--counterexample","只禁写入"]
+        self.begin()
+        self.assertEqual(self.blocked()["mode"],"unknown")
+
+    def test_default_quoted_label(self):
+        self.args=["start","--goal","把“附件列表”改为“资料”","--builder","author","--work","implementation"]
+        self.begin()
+        self.assertEqual(self.cli("finish",*ID)["status"],"done")
+
     def test_T01_T02_no_trace_options(self):
         self.begin()
         b=self.blocked()

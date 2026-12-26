@@ -1,6 +1,8 @@
 """从委托原件到独立可失败的断言。受信宿主提供原件和身份，候选只提供观察。"""
+import html
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,14 +38,98 @@ def index(seq):
     return {r["id"]: r for r in seq}
 
 
+# Python 的 \b 把中文和拉丁字母同时看作单词，不能用它判断文件扩展名的结尾。
+SOURCE = re.compile(
+    r"\.(?:pdf|docx?|xlsx?|pptx?|od[ts]|rtf|csv|md|txt)(?![a-z0-9_])|"
+    r"附件|附图|随附|见图|需求书|需求文档|所附|附带的?文件|"
+    r"(?:上传|提供|发来|发给你|发你|给出)的?(?:那份|这份)?(?:文件|文档|材料|表格|图片)|"
+    r"(?:按(?!钮)|根据|参考|参照|依据|见|对照|依照|遵循)[^,;。\n]{0,16}(?:文档|规格|清单|原图|说明书|文件中的要求)|"
+    r"(?:《[^》\n]+》|文件|文档|材料|说明书|清单|表格)(?:中|里|内|所)(?:的|描述|列|写|提|规定|要求)|"
+    r"(?<![a-z0-9_])pdf(?![a-z0-9_])|\b(?:attached|attachments?|specification|"
+    r"(?:provided|uploaded|enclosed|supplied|linked) (?:files?|documents?|brief|sheets?|images?))\b",
+    re.I)
+# 先找独立义务，再看各自的动作或并列结构。角色称呼本身不算义务。
+MODAL = re.compile(
+    r"看不到|看不见|无法|无权|不(?:允许|可以|可|能|应当?|得|准)|禁止|"
+    r"必须|应当|应能|可以|只允许|仅能|只能|允许|既要|也要|"
+    r"\b(?:cannot|can['’]t|may not|must(?: not)?|should(?: not)?|"
+    r"do(?:es)? not|unable to|not allowed to|forbidden to)\b", re.I)
+COORDINATED = re.compile(
+    r"(?:只读|权限|分别|支持|实现)[^。\n]{1,50}(?:、|以及|并且|同时|且不得|和禁止)|"
+    r"(?:只读|权限)[^。\n]{0,30}(?:与|和|及|或)|"
+    r"(?:confirm|allow|deny|read.only)[^.\n]{0,50}(?: and | or |,)", re.I)
+JOIN = re.compile(r"、|以及|并且|同时|或|与|和|且|也|又|\b(?:and|or|nor)\b",re.I)
+DISPLAY = re.compile(
+    r"按钮|标题|标签|文案|文字|字样|提示|错别字|文件名示例|改名|重命名|改为|改成|替换为|"
+    r"\b(?:button|caption|label|rename|title|placeholder|typo)\b", re.I)
+QUOTED = re.compile(r'''“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|"[^"\n]+"|'[^'\n]+'|`[^`\n]+`''')
+INSTRUCTION = re.compile(
+    r"实现|落实|依据|参考|按(?!钮)照?|根据|遵循|对照|参照|执行|详见|核验|"
+    r"\b(?:implement|follow|apply|according to|as described in|refer to)\b", re.I)
+NEGATED = re.compile(
+    r"(?:无需|不必|不用|不要|不需要|不再|不)(?:参考|涉及|依据|按|使用|读取|查看|适用|处理|阅读)|"
+    r"(?:没有|无|未提供|不要求)(?:任何)?(?=附件|附图|随附|需求书)|"
+    r"\b(?:no|without|(?<!not )ignore|do not (?:use|consult|read))\s+(?:the\s+)?", re.I)
+EXAMPLE = re.compile(
+    r"^\s*(?:示例|举例|例如|example|e\.g\.)\s*:|仅供(?:举例|示例|参考)|(?:仅|只)(?:作|是|为)?(?:举例|示例|例子)|"
+    r"\b(?:just an example|example only|for illustration only)\b", re.I)
+
+
+def references(part):
+    """否定或举例只影响附近的引用，不跨越后续指令。"""
+    for match in SOURCE.finditer(part):
+        before = part[:match.start()]
+        if (match.group().lower() in {".md",".csv",".txt"} and not INSTRUCTION.search(part)
+                and (match.end() != len(part.rstrip()) or re.search(r"保存|写入|输出到|导出为|save to", part, re.I))):
+            continue
+        negative = NEGATED.search(part)
+        if negative and negative.end() <= match.start() and not INSTRUCTION.search(before[negative.end():]) and not re.search(
+                r"(?:以外|之外|中的要求仍)",part[match.end():]):
+            continue
+        if EXAMPLE.search(part) and not INSTRUCTION.search(EXAMPLE.sub("", part)):
+            continue
+        return True
+    return False
+
+
+def literal(match):
+    """仅消去明确作为显示值的引号内容，保留变更上下文和其他来源。"""
+    text = match.string
+    prior = re.split(r"[,;。!?\n]",text[:match.start()])[-1]
+    after = re.split(r"[,;。!?\n]",text[match.end():])[0]
+    if re.match(r"\s*(?:中|里|内|所|的要求|的规定|的规则)",after) and not re.match(
+            r"\s*(?:中|里|内)的?(?:错别字|错字|标点|空格|字体|字号)", after):
+        return match.group()
+    if DISPLAY.search(prior+after) and not INSTRUCTION.search(QUOTED.sub("",prior)):
+        return " "
+    return match.group()
+
+
+def multiple(text):
+    if COORDINATED.search(text):
+        return True
+    markers = MODAL.finditer(text)
+    first = next(markers, None)
+    return first is not None and (next(markers, None) is not None
+                                  or bool(JOIN.search(text[first.end():].split("。")[0])))
+
+
 def signal(*texts):
-    """提示 Agent 反查原意。宿主给出的原题始终优先，不靠长度、页数或验收项数。"""
-    text = "\n".join(t for t in texts if t)
-    return bool(re.search(r"附件|附图|随附|见图|需求书|按.{0,8}(?:文档|规格|清单|原图|说明书)|"
-                          r"\b(?:attached|attachments?|specification|pdf)\b|\.(?:pdf|docx?|xlsx?)\b|"
-                          r"(?:只读|禁止|不得|不能|应当|必须|分别|支持|允许|实现)[^。\n]{1,50}"
-                          r"(?:、|以及|并且|同时|且不得|和禁止|，不可|，不能|，禁止)|(?:只读|权限).{0,30}(?:与|和|及|或)|"
-                          r"(?:confirm|allow|deny|read.only).{0,50}(?: and | or |,)", text, re.I))
+    """按字段核对，保留用户原字节。提示不替代宿主对原件与授权的核验。"""
+    for raw in texts:
+        if raw:
+            text = unicodedata.normalize("NFKC", html.unescape(raw)).replace("\u200b","")
+            if DISPLAY.search(text):
+                text = QUOTED.sub(literal,text)
+            if multiple(text):
+                return True
+            for part in re.split(r"[,;。!?\n]|\.(?=\s|$)",text):
+                if DISPLAY.search(part) and not INSTRUCTION.search(part) and re.search(
+                        r"(?:从|把|将|为|:).{0,40}(?:改成|改为|换成|更名为|→|->)",part):
+                    continue
+                if references(part):
+                    return True
+    return False
 
 
 def host(root, sid):
