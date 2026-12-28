@@ -546,7 +546,7 @@ def _collect(accept, original, explicit, send, forbid, *, current=()):
     """分项与原话均能提出要求。显式风险不能因一段文字自动降级。"""
     texts = [text for text in (accept, original) if text]
     if current and not explicit:
-        from .scope import literal_edit
+        from .scope import literal_edit, same_readback
         # 仅排除完整显示值。其他字段即使没有发送动词也可能
         # 采纳引文；保留原消歧，不能因过滤动作字段让指令失效。
         labels = {t for t in current if literal_edit(t)}
@@ -556,7 +556,10 @@ def _collect(accept, original, explicit, send, forbid, *, current=()):
                   rf"(?:清单|报表|明细|报告|结果)(?:发送给|发给|发送至|寄给){_PARTY}"
                   rf"|(?:向|给){_PARTY}(?:发送|寄送)(?:变更|核对|项目|任务|修改|交付|费用|产品)?"
                   r"(?:清单|报表|明细|报告|结果))[。.!]?")
-        if len(labels) == 1 and all(re.fullmatch(direct, t.strip()) for t in others):
+        # 仅去掉整句末的句点。引号内标点、对象和文案须完整保留。
+        keys = {t.strip().removesuffix("。").removesuffix(".") for t in labels}
+        if len(keys) == 1 and all(same_readback(next(iter(labels)), t)
+                                  or re.fullmatch(direct, t.strip()) for t in others):
             texts = [t for t in texts if t not in labels]
             if not texts:
                 return
