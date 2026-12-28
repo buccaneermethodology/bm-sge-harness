@@ -234,7 +234,7 @@ def _resolve(texts):
 
 
 # 泛称不能成为可用的授权目标。两种语序使用同一边界。
-_UNSPECIFIED_PARTY = re.compile(r"^(?:有关|相关|相应|指定|某些?)(?:的)?(?:方面|人员|负责人|单位|部门|各方|一方|对象|人(?:士)?|收件人|团队|机构|方)(?=$|[后再并])")
+_UNSPECIFIED_PARTY = re.compile(r"^(?:有关|相关|相应|指定|某些?)(?:的)?(?:方面|人员|负责人|单位|部门|各方|一方|对象|人(?:士)?|收件人|团队|机构|方)")
 
 
 def _target(action, tail):
@@ -244,7 +244,7 @@ def _target(action, tail):
     if not match:
         return ""
     value = match[1].casefold()
-    if _UNSPECIFIED_PARTY.search(value) or re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的|原先|此前|先前|原来", value):
+    if re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的|原先|此前|先前|原来", value):
         _pause("外发目标指代不清")
     # 次数与后续动作不是目标名称。保留真正的名称，无法确认分离时由冲突检查暂停。
     suffix = r"(?:共|各)?[一二两三四五六七八九十百0-9]+(?:次|遍)|之后|以后|然后|后(?=再|请|保留|继续)"
@@ -295,7 +295,7 @@ def _transfer_target(match, tail, denied):
         recipient = end["recipient"]
         marker = end["marker"]
         payload = end["object"] or ""
-    if (_UNSPECIFIED_PARTY.search(recipient) or _AMBIGUOUS_RECIPIENT.search(recipient) or _NEXT.search(recipient)
+    if (_AMBIGUOUS_RECIPIENT.search(recipient) or _NEXT.search(recipient)
             or _DOCUMENT_EDIT.search(recipient) or _ACTION.search(recipient)
             or _RECIPIENT_EXTRA.search(recipient)):
         _pause("寄送或交付的收件对象不清")
@@ -479,6 +479,12 @@ def external(accept, original, explicit):
         return explicit
     for text in _resolve(texts):
         for denied, target in _actions(text):
+            # 先确定否定范围，再统一检查两种语序和通知类动词。
+            # 泛称后的数量或附言不提供身份。空目标表示与所有收件方重叠。
+            if _UNSPECIFIED_PARTY.match(target):
+                if not denied:
+                    _pause("收件范围未明确")
+                target = ""
             (forbid if denied else send).add(target)
     # 目标缺失或一个是另一个的前缀，都不足以证明二者互不相干。
     overlap = any(a.startswith(b) or b.startswith(a) for a in send for b in forbid)

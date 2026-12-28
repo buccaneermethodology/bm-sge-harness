@@ -95,8 +95,30 @@ def main():
             self.assertFalse(amendment.external('修改本地草稿', '', False))
             self.assertTrue(amendment.external('修改本地草稿', '', True))
 
+        def test_recipient_scope(self):
+            for text in (
+                '单独给出原发行关系的各类项数和合计',
+                '在本地统计，不要向相关人员发送报告',
+                '禁止将报告转发给相应部门',
+                '请在本地核对客户签收记录的时间，禁止发送给有关方面',
+            ):
+                self.assertFalse(amendment.external(text, '', False), text)
+            for text in ('请给出纳发工资单', '给出版社发稿', '把明细发给甲方一份'):
+                self.assertTrue(amendment.external(text, '', False), text)
+            for text in (
+                '把已签收的客户记录归档到本地目录，再发给有关方面',
+                '再把清单发给有关方面一份。',
+                '请现在通知相关负责人',
+                '在本地统计，不要向相关人员发送报告，再发给甲方',
+                '给甲方发报告，禁止将报告转发给相应部门',
+            ):
+                with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
+                    amendment.external(text, '', False)
+            with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
+                amendment.external('发给甲方', '禁止发送给有关方面', False)
+
     suite = unittest.TestSuite(Checks('test_' + n) for n in
-                               ('policy', 'integrity', 'history', 'authority', 'intent'))
+                               ('policy', 'integrity', 'history', 'authority', 'intent', 'recipient_scope'))
     return int(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
 
 
