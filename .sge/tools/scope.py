@@ -204,7 +204,7 @@ def multiple(text):
     return len([item for item in JOIN.split(text[first.end():].split("。")[0]) if item.strip()]) > 1
 
 
-def signal(*texts):
+def _original_signal(*texts):
     """按字段核对，保留用户原字节。只消去完整的展示操作，不能屏蔽同句其他指令。"""
     for raw in texts:
         if not raw:
@@ -220,6 +220,70 @@ def signal(*texts):
             if references(part) and not display_only(part):
                 return True
     return False
+
+
+# 先保护成对的字面值，再按引号外的标点分句。示例只可充当
+# 完整改名之外的背景，不能把“另在帮助区显示示例”当作背景。
+_BACKGROUND = re.compile(r"(?:显示|展示|文案|提示|文字)?(?:示例|举例|例如)\s*:\s*“值”")
+_REPLACEMENT = re.compile(
+    r"(?:请|仅|只|将|把|修改|调整|更改)*(?:按钮|标题|标签|文案|提示|文字|文本|字样|名称|的|\s)*"
+    r"(?:从|由)?\s*“值”\s*(?:调整为|变更为|更名为|改成|改为|换成|替换为|重命名为|->|→)\s*“值”")
+_SET_TEXT = re.compile(
+    r"(?:请|仅|只|将|把)*(?:按钮|标题|标签|文案|提示|文字|文本|字样|名称|的|\s)+"
+    r"(?:设置为|设为|改为|改成|调整为|替换为|换成|显示为|更名为|改成了)\s*“值”")
+
+
+def _display_scope(raw):
+    text = unicodedata.normalize("NFKC", html.unescape(raw)).replace("\u200b", "")
+    masked = QUOTED.sub("“值”", text)
+    parts = [p.strip() for p in CLAUSE.split(masked) if p.strip()]
+
+    # 裸标题的终点不能越过独立指令或把真实附件名遮掉。
+    def bare_title(part):
+        rename = RENAME.fullmatch(part)
+        return (rename and display_only(part) and not re.search(
+            r"另|并|严禁|不许|禁止|不得|不准|还需|还要|同时|然后|请按|执行|落实",
+            rename["new"]))
+
+    edits = [p for p in parts if _REPLACEMENT.fullmatch(p) or _SET_TEXT.fullmatch(p)
+             or bare_title(p)]
+    if edits:
+        return len(edits) != 1 or any(
+            p != edits[0] and not _BACKGROUND.fullmatch(p) for p in parts)
+    if EDIT.search(masked) and re.search(
+            r"“值”\s*(?:另|并|且|再|还|不许|严禁|不得|禁止|随后|同时|以及|然后|、)", masked):
+        return True
+    # 不完整引文、多个不明动作及额外句子都不能由局部文案证据免验。
+    if EDIT.search(masked) and (DISPLAY.search(masked) or "“值”" in masked):
+        if re.search(r"“值”\s*(?:改为|改成|替换为|换成|变更为|更名为)\s*“值”", masked):
+            # 明确改名以外还有未解释文本。不能依赖有限动词表。
+            return True
+        if re.search(r'[“”「」‘’"\x60]', masked.replace("“值”", "")):
+            return True
+        if re.search("标题|按钮|标签|提示|文案|文字|字样|更名|改名", masked):
+            if len(parts) > 1 or re.search(
+                r"不许|不准|禁止|不允许|不得|不可以|不应|严禁|另需|还要|并|同时|以及|然后", masked):
+                return True
+    return _original_signal(raw)
+
+
+def signal(*texts):
+    fields = [raw for raw in texts if raw]
+    if any(_display_scope(raw) for raw in fields):
+        return True
+    # 分字段提交时，单独一条禁令不能被另一栏完整的文案覆盖。
+    visible = [QUOTED.sub("“值”", raw) for raw in fields]
+    return (any(EDIT.search(t) and (DISPLAY.search(t) or _REPLACEMENT.fullmatch(t)) for t in visible)
+            and any(re.search(r"不许|不准|禁止|不允许|不得|不可以|严禁|另需|另须|还要", t)
+                    for t in visible))
+
+
+def _amended_scope(event):
+    # 未标注版本的历史追加保持旧读法，不能因新版识别示例而解除旧待验。
+    version = event["verification"].get("display_scope", 1)
+    require(version in (1, 2), "unknown_display_scope_version")
+    check = signal if version == 2 else _original_signal
+    return check(event.get("accept"), event["source"], event.get("original"))
 
 
 def guidance(cmd, args, result):
@@ -600,7 +664,7 @@ def evaluate(dest,rec,state,ctx):
                 if v["status"]=="passed":
                     result["local_passed"] += 1
                     result["evidence_index"][k] = v["evidence"]
-        if any(e["kind"] == "amend" and signal(e.get("accept"),e["source"],e.get("original")) for e in state["events"]):
+        if any(e["kind"] == "amend" and _amended_scope(e) for e in state["events"]):
             blockers.append("original_unknown")
         result["local"] = "passed" if not blockers else "partial" if result["local_passed"] else "unknown"
     elif doc["revision"]:
@@ -744,7 +808,10 @@ def stamp(root,rec,event=None,events=()):
     doc = current_scope(rec,events)
     if event is not None:
         doc = event.get("revision",doc)
-    (event if event is not None else rec)["verification"] = context(root,rec,doc)
+    ctx = context(root,rec,doc)
+    if event is None or event["kind"] == "amend":
+        ctx["display_scope"] = 2
+    (event if event is not None else rec)["verification"] = ctx
 
 
 def attach(dest,rec,state):
@@ -760,6 +827,26 @@ def live(root,dest,rec,state):
     doc = current_scope(rec,state["events"])
     ctx = context(root,rec,doc)
     b = evaluate(dest,rec,state,ctx)
+    # 当前动作需补验旧版可能遗漏的独立义务。仅改变实时判断，
+    # 不重算旧时页面、原报告或已封存的完成记录。
+    if doc.get("inline"):
+        old = rec.get("verification", {}).get("display_scope", 1) == 1
+        reg = rec.get("registration", {})
+        row = reg.get("row", [])
+        extra = row[7].removeprefix("范围 ").split(" · 依赖 ", 1) if len(row) == 8 else []
+        review = old and signal(rec["goal"], rec["plan"]["source"], *rec["plan"]["criteria"],
+                                reg.get("source"), *extra)
+        review = review or any(
+            e["kind"] == "amend" and e["verification"].get("display_scope", 1) == 1
+            and not _amended_scope(e) and signal(e.get("accept"), e["source"], e.get("original"))
+            for e in state["events"])
+        if review:
+            b["local"] = "partial" if b["local_passed"] else "unknown"
+            b["can_finish"] = False
+            b["blockers"].append("display_scope_review")
+            b["next"] = "按原号复核展示文字之外的独立要求和证据，交受信宿主确认原件"
+            b["decision_sha"] = pin({k:v for k,v in b.items() if k not in ("decision_sha","evaluated_at")})
+            return b
     if b["decision_sha"] != state["boundary"]["decision_sha"]:
         b["projection_changed"] = True
         b["next"]="重核当前候选与原件，保留历史，补录有效证据"

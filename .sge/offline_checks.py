@@ -142,8 +142,20 @@ def main():
             with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
                 amendment.external('发给甲方', '禁止发送给有关方面', False)
 
+        def test_display_scope(self):
+            from tools import scope
+            rename = '将按钮提示文字由「原文」替换为「新版提示」'
+            for text in (rename, '仅将提示文案由“旧文本”换成“请按附件规定执行”',
+                         '显示示例：“只读用户不可粘贴”，把“文件下载”改为“下载”',
+                         '把标题从‘等待’变更为‘下载以及帮助’'):
+                self.assertFalse(scope.signal(text), text)
+            for text in (rename + '；不许粘贴', '拒绝导入。' + rename,
+                         rename + '，另在帮助区显示示例：“不可复制”',
+                         rename + '，按附件执行', '将标题改成“新；另禁止提交'):
+                self.assertTrue(scope.signal(text), text)
+
     suite = unittest.TestSuite(Checks('test_' + n) for n in
-                               ('policy', 'integrity', 'history', 'authority', 'intent', 'recipient_scope'))
+                               ('policy', 'integrity', 'history', 'authority', 'intent', 'recipient_scope', 'display_scope'))
     return int(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
 
 
