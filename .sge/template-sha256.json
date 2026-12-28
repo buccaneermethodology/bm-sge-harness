@@ -191,7 +191,7 @@
   ".sge/tools/__init__.py": "98cfb75145609df67608a56b41ade38a0303c05ebf9f02c43bbccbb9148dbf4a",
   ".sge/tools/action_proof.py": "5d9a7b183f57808beeb16d0bf16cee74b2b11c446bf944c7aa63372f5b5dbae8",
   ".sge/tools/adoption.py": "bcde341420ade998874c5203323bdcc06436bbeeab60f95524ebde6f6d81fe9e",
-  ".sge/tools/amendment.py": "fafd8b86eb74f9c12cb67290b5fcd221ff91b220bbe010de05039680455c6eea",
+  ".sge/tools/amendment.py": "a0ed571260d7f097c798a82f133aeb8d1c5610e6c1773608a53cdc7844865a96",
   ".sge/tools/board.py": "bf874dac17e7db7129320d2ebf512fe4a9c86d41182439b6e196317dd46e93df",
   ".sge/tools/candidate_audit.py": "6845b051b7f78656f3be12b1ac8fee40d630a57fd65bc479a08755d469ac5a79",
   ".sge/tools/changes.py": "dd0c522c7a674df31f84a559c9dbf1644f40f1437296a4a586f4d0c0e8b8d0a3",

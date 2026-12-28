@@ -301,6 +301,24 @@ def _transfer_target(match, tail, denied):
     return recipient.casefold()
 
 
+def _clauses(direct):
+    """历史或只读动作只支配自己的范围。当次动作不要求有句号。"""
+    for part in _BOUNDARY.split(direct):
+        cursor = 0
+        for marker in _NOW.finditer(part):
+            prior = part[cursor:marker.start()].strip()
+            if not prior or not has_action(part[marker.end():]):
+                continue
+            # “禁止本次……”仍是同一句；不能切掉作用中的条件或禁令。
+            if not (has_action(prior) or _REFERENCE.search(prior)):
+                continue
+            if re.search(r"(?:禁止|不要|不许|未经|如果|不得|无需|请勿|不能|撤销|取消|除非)$", prior):
+                _pause("跨时点的条件、否定或撤销待核")
+            yield prior
+            cursor = marker.start()
+        yield part[cursor:].strip()
+
+
 def _actions(direct):
     if re.search(r"(?:撤销|撤回|取消)[^。；;，,！!？?\n]*(?:禁令|授权|许可|限制|决定)", direct):
         _pause("外发相关撤销未经核实")
@@ -309,7 +327,7 @@ def _actions(direct):
     # 只接受两个明确的并列收件人共享同一动作，分别参与禁令冲突核验。
     direct = re.sub(rf"(^|[。；;，,])(?:请)?(?:给|向)({_PARTY})(?:和|与|及)({_PARTY})同时(发送|寄出|邮寄)([\w. ]{{1,48}})(?=$|[。；;，,])",
                     r"\1向\2\4\5。向\3\4\5", direct)
-    for part in _BOUNDARY.split(direct):
+    for part in _clauses(direct):
         reference = _REFERENCE.search(part)
         if reference:
             rest = part[reference.end():]
@@ -322,10 +340,17 @@ def _actions(direct):
             continue
         if re.fullmatch(rf"(?:请|只|仅)*(?:{_INSPECT.pattern})(?:对外)?发放(?:名单|清单|记录)的(?:字段|格式|内容)", part.strip()):
             continue
-        if not _ACTION.search(part) and _RECIPIENT_CUE.search(part):
+        # 一个动作不能替另一个动作解释收件关系，特别是已完成的历史动作。
+        first = _ACTION.search(part)
+        if first:
+            for fragment in (part[:first.start()], part[first.end():]):
+                if _CONTACT_DIRECT.search(fragment) or re.search(
+                        rf"(?:给|向|对){_PARTY}(?:回|复|答|作|代为)", fragment):
+                    _pause("同一句含多段动作，请分开核对收件关系")
+        if not first and _RECIPIENT_CUE.search(part):
             # 单独的“给”也可引出待编辑的对象，不足以判定存在接收人。
             compact = re.sub(r"\s+", "", part)
-            answer = re.fullmatch(rf"(?:请|先|本次)*(?:给|向|对)(?P<party>{_PARTY})(?:作|做)?(?:回(?:一?封|一?条)?{_CHANNEL}|{_CHANNEL}(?:回复|答复))(?:的询问)?[。.]?", compact)
+            answer = re.fullmatch(rf"(?:请|先|{_ROUND})*(?:给|向|对)(?P<party>{_PARTY})(?:作|做)?(?:回(?:一?封|一?条)?{_CHANNEL}|{_CHANNEL}(?:回复|答复))(?:的询问)?[。.]?", compact)
             if answer and not _AMBIGUOUS_RECIPIENT.search(answer["party"]):
                 yield False, answer["party"].casefold()
                 continue
@@ -333,7 +358,7 @@ def _actions(direct):
             if contact:
                 head = compact[:contact.start()]
                 intro = _TRANSFER_INTRO.fullmatch(head)
-                if (re.fullmatch(rf"(?:请|本次|明确)*(?:不要|禁止|不得|勿|不必)", head)
+                if (re.fullmatch(rf"(?:请|{_ROUND}|明确)*(?:不要|禁止|不得|勿|不必)", head)
                         and not contact["message"] and not _AMBIGUOUS_RECIPIENT.search(contact["party"])):
                     yield True, contact["party"].casefold()
                     continue
