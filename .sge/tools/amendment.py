@@ -542,9 +542,24 @@ def has_action(text):
     return bool(_ACTION.search(text) or _RECIPIENT_CUE.search(text))
 
 
-def _collect(accept, original, explicit, send, forbid):
+def _collect(accept, original, explicit, send, forbid, *, current=()):
     """分项与原话均能提出要求。显式风险不能因一段文字自动降级。"""
     texts = [text for text in (accept, original) if text]
+    if current and not explicit:
+        from .scope import literal_edit
+        # 仅排除完整显示值。其他字段即使没有发送动词也可能
+        # 采纳引文；保留原消歧，不能因过滤动作字段让指令失效。
+        labels = {t for t in current if literal_edit(t)}
+        others = set(current) - labels
+        # 另一栏必须自含发送物及对象；真实动作仍逐字经过原有核权。
+        direct = (rf"(?:请|另|同时|并|现在|立即|本轮|本次)*(?:(?:把|将)?(?:变更|核对|项目|任务|修改|交付|费用|产品)?"
+                  rf"(?:清单|报表|明细|报告|结果)(?:发送给|发给|发送至|寄给){_PARTY}"
+                  rf"|(?:向|给){_PARTY}(?:发送|寄送)(?:变更|核对|项目|任务|修改|交付|费用|产品)?"
+                  r"(?:清单|报表|明细|报告|结果))[。.!]?")
+        if len(labels) == 1 and all(re.fullmatch(direct, t.strip()) for t in others):
+            texts = [t for t in texts if t not in labels]
+            if not texts:
+                return
     if not any(has_action(text) for text in texts):
         # 只有回指、没有可核对的原文时，不能凭空排除对外义务。
         if not explicit and not any(_QUOTE.search(text) for text in texts):
@@ -574,14 +589,16 @@ def _check_overlap(send, forbid, explicit):
 
 def external(accept, original, explicit):
     send, forbid = set(), set()
-    _collect(accept, original, explicit, send, forbid)
+    pair = (accept, original) if original and accept else ()
+    _collect(accept, original, explicit, send, forbid, current=pair)
     return _check_overlap(send, forbid, explicit)
 
 
 def request_external(fields, explicit):
     # 分字段解读，不能让上一条的历史标记吞掉下一项，也不能把推断的发送当作显式标志。
     send, forbid = set(), set()
-    for text in dict.fromkeys(fields):
+    current = tuple(text for text in fields if text)
+    for text in dict.fromkeys(current):
         if text and has_action(text):
-            _collect(text, "", explicit, send, forbid)
+            _collect(text, "", explicit, send, forbid, current=current)
     return _check_overlap(send, forbid, explicit)

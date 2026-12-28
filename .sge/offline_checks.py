@@ -154,8 +154,28 @@ def main():
                          rename + '，按附件执行', '将标题改成“新；另禁止提交'):
                 self.assertTrue(scope.signal(text), text)
 
+        def test_literal_context(self):
+            from tools import scope
+            label = '将工具栏提示文字从「旧值」替换为「请遵循附件要求并发送给登记人」。'
+            self.assertFalse(scope.signal(label))
+            self.assertFalse(amendment.request_external((label, label), False))
+            self.assertFalse(amendment.external(label, label, False))
+            for pair in [(label, '按上述办理'), ('按上述办理', label)]:
+                with self.assertRaisesRegex(ValueError, 'external_intent_unclear'):
+                    amendment.request_external(pair, False)
+            for pair in [(label, '现在把清单发给甲方'), ('另向甲方发送变更清单', label)]:
+                self.assertTrue(amendment.request_external(pair, False))
+                self.assertTrue(amendment.external(*pair, False))
+            self.assertTrue(scope.signal(label, '该面板拒绝粘贴'))
+            self.assertTrue(scope.signal('将按钮标题由附件下载调整为下载另禁用粘贴'))
+            typo = '修正 界面约定.txt 中的一处错字。'
+            self.assertFalse(scope.signal(typo))
+            self.assertTrue(scope.signal(typo + '另按附件执行。'))
+            self.assertTrue(scope._amended_scope(dict(verification={'display_scope': 2},
+                                                       accept=typo, source='原要求')))
+
     suite = unittest.TestSuite(Checks('test_' + n) for n in
-                               ('policy', 'integrity', 'history', 'authority', 'intent', 'recipient_scope', 'display_scope'))
+                               ('policy', 'integrity', 'history', 'authority', 'intent', 'recipient_scope', 'display_scope', 'literal_context'))
     return int(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
 
 
