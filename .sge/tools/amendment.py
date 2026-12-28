@@ -3,8 +3,8 @@ import re
 
 # 寄送类动词自带传递含义。交付类也用于本地工作，只在出现收件或目的关系时参与判断。
 _TRANSFER = (r"(?:寄[出送]|(?:邮|转)寄|寄(?!存|生|托|养|件人|语|放)|电邮|"
-             r"发(?:送)?(?:电邮|邮件)|转[发交]|投递|递[送交]|\b(?:e-?mail|mail|send|forward)\b)")
-_DELIVERY = r"(?:交[付接]|提交|上传)"
+             r"发(?:送)?(?:电邮|邮件)|转[发交送]|[传抄报发呈派分]送|送[交达]|发出|投递|递[送交]|\b(?:e-?mail|mail|send|forward)\b)")
+_DELIVERY = r"(?:交[付接]|提交|上传|下发|分享|分发|传达|传递|提供|(?<!开|研|触|出)发(?!展|明新|现|货|票|布|起|生)|(?<!宣|遗)传(?!统|记|闻))"
 _RECIPIENT_MARKER = r"(?:给|至|到|向|予|往|\bto\s+)"
 _PAYLOAD = r"[\w .《》/+-]{1,48}"
 _RECIPIENT_VALUE = r"(?:[\w@.+/-]{1,80})"
@@ -119,7 +119,11 @@ def _adoption(direct, quoted, *, historical_only=False):
         if not verb:
             if _UNCLEAR.search(part) and (quoted or (_ACTION.search(direct) and not _ACTION.search(clause))):
                 _pause("请核实是否沿用引文")
-            if (_ACTION.search(clause) or _INSPECT.search(part) or
+            # 带历史引文又把接收人置于发送动词前，须先分清两段的收件范围。
+            action = _ACTION.search(clause)
+            if quoted and action and action["front_marker"] and action["front_verb"] in ("发","发送","传","传送"):
+                _pause("历史引用与当前收件人的关系待核")
+            if (action or _INSPECT.search(part) or
                     part.endswith(("参考", "留存", "保留原稿", "保存原稿", "后", "完毕"))):
                 continue
             # 只为与已完成事实并列、宾语明确的独立文稿或数据动作解除默认暂停。
@@ -248,7 +252,7 @@ _TRANSFER_INSPECT = re.compile(
     rf"(?:{_ROUND}|请|本地)*(?:{_INSPECT.pattern}|修复|开发|实现|新增|编写|调整|识别|校验|"
     r"校对|测试|复验|排查|排除|盘点|确认|check|review|update|edit|configure)", re.I)
 _TRANSFER_NOUN = re.compile(
-    r"(?:方式|地址|记录|流程|状态|功能|配置|设置|模板|按钮|规格|说明|指南|接口|"
+    r"(?:文案|规则|日志|方式|地址|记录|流程|状态|功能|配置|设置|模板|按钮|规格|说明|指南|接口|"
     r"address|settings|template|configuration|log|button|workflow)", re.I)
 _TRANSFER_END = re.compile(
     rf"(?:(?P<object>{_PAYLOAD}?)\s*)?"
@@ -270,6 +274,8 @@ def _transfer_target(match, tail, denied):
         payload = (match["front_object"] or "") + tail
     else:
         end = _TRANSFER_END.fullmatch(tail.removesuffix("."))
+        if not end and match["transfer"] in ("送交","送达","抄送","报送","呈送","转交") and re.fullmatch(r"[\w.-]+(?:方|公司|部门|小组|团队|客户|收件人)", tail):
+            end = _TRANSFER_END.fullmatch("给" + tail)
         if not end:
             if denied and not re.search(_RECIPIENT_MARKER, tail, re.I):
                 return ""
