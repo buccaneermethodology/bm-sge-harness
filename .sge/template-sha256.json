@@ -191,7 +191,7 @@
   ".sge/tools/__init__.py": "98cfb75145609df67608a56b41ade38a0303c05ebf9f02c43bbccbb9148dbf4a",
   ".sge/tools/action_proof.py": "5d9a7b183f57808beeb16d0bf16cee74b2b11c446bf944c7aa63372f5b5dbae8",
   ".sge/tools/adoption.py": "bcde341420ade998874c5203323bdcc06436bbeeab60f95524ebde6f6d81fe9e",
-  ".sge/tools/amendment.py": "35fd1cb753d01de096c7b6a97fdd56f5f512496551be991f490a165836688c2c",
+  ".sge/tools/amendment.py": "08b58f0e125c8c600ade55d154d12616abc1f66fc349411e36bbb07a7ae2a9d3",
   ".sge/tools/board.py": "bf874dac17e7db7129320d2ebf512fe4a9c86d41182439b6e196317dd46e93df",
   ".sge/tools/candidate_audit.py": "6845b051b7f78656f3be12b1ac8fee40d630a57fd65bc479a08755d469ac5a79",
   ".sge/tools/changes.py": "dd0c522c7a674df31f84a559c9dbf1644f40f1437296a4a586f4d0c0e8b8d0a3",
@@ -217,7 +217,7 @@
   ".sge/tools/releases.py": "2824c7719908c380fe7f8ea08d7f28eb739e9605e8f99733b063ddcb7c572951",
   ".sge/tools/review_cards.py": "9d270cfdfa983b10851c6b3330ee9a5d9e4c2d1cb8be5074c3e625a2f96b88d8",
   ".sge/tools/reviews.py": "baf8c55dee793727ce549508d6b0d84f05490d48e4bda136889e45e6994ff356",
-  ".sge/tools/routing.py": "81b9b6409b70d8337966c1b167f9c79a35414d306b80925c541053bc468631ea",
+  ".sge/tools/routing.py": "da5acc734930ca95f6f81cce2ee4d57ce4c0779bc5efccd578561e8f658d9ddd",
   ".sge/tools/scope.py": "7c332addc273c889d2d376e32d3fcfb285f339094edffd0dec8538511753feaa",
   ".sge/tools/scope_transaction.py": "cef0851e4fc415c4d22da9271944b26af844a77422c171e83cb72331d3837aa1",
   ".sge/tools/semantic_review.py": "c67a25a0a67c7c2aa880359af849197c44c1f068b400fa0bd9404276f4f68e42",
@@ -254,5 +254,5 @@
   "kb/docs/README.md": "37130006d83270140b38c533f0c0a29934d856e4aa51c42e85b7e04668640454",
   "kb/docs/strategy/Strategy_Capability_Delivery.md": "41541b4991680e8ce270c2b801099132693945b424b6eb358d097ff01230a780",
   "kb/docs/strategy/Strategy_Human_AI_Development.md": "f8262a492d6ea483dd2e55cee5c6b4251ac3609ff8d4687bb591104b593ca829",
-  "sync_skills.py": "49125b8cda3ed0351e193f89ad1a5bcd9f141a22fc5326c7167c3e5adea91824"
+  "sync_skills.py": "9bf411b502c2eb305a68b2c6de50b09e1b4906f67973ebe1d1c3e8723f52a7db"
 }

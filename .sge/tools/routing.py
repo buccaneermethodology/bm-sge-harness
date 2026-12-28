@@ -2,7 +2,7 @@
 
 import json
 import re
-from . import orchestration
+from . import amendment, orchestration
 from .common import encoded, load, require, script
 
 CORE = "sge-governed-checkpoints"
@@ -124,6 +124,10 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     delegate = facts["delegated_topology_required"] or extra.get("delegated_topology_required", False)
     facts["delegated_topology_required"] = delegate
     external = bool(external or facts["external"] or "external" in kinds or extra.get("external_release"))
+    # 对新委托与原号追加使用同一外发判据。缺少外发线索时，普通指代仍按原入口处理。
+    for text in dict.fromkeys((goal, *criteria)):
+        if text and amendment.has_action(text):
+            external = amendment.external(text, "", False) or external
     facts["external"] = external
     high = bool(
         high

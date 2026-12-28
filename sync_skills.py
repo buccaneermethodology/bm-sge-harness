@@ -131,9 +131,12 @@ def _target(root):
     return [str(root.resolve()), st.st_dev, st.st_ino]
 
 
-def _identity(head, rows, snapshot):
-    files = [(n, data.hex(), mode) for n, (data, mode) in sorted(snapshot.items())]
-    payload = [head, sorted(rows, key=lambda r: r["name"]), files]
+def _identity(head, rows, before, after):
+    # 删除项在目标目录已不存在，也必须核实预览时的完整起始字节和权限。
+    def files(snapshot):
+        return [(n, data.hex(), mode) for n, (data, mode) in sorted(snapshot.items())]
+
+    payload = [head, sorted(rows, key=lambda r: r["name"]), files(before), files(after)]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -160,7 +163,7 @@ def _prepare(root, baseline, before, updates, apply, report, expected):
         require(all(n in METADATA or any(n.startswith(d + "/") for d in folders) for n in changed),
                 "超出所选技能和模板元数据范围")
         report.update(files=changed, validation="已核对归档、技能名称、许可、锁定内容和模板清单")
-        report["preview"] = _identity([baseline[0], baseline[2]], report["skills"], after)
+        report["preview"] = _identity([baseline[0], baseline[2]], report["skills"], before, after)
         if not apply:
             return
         # 仅显式应用才运行已核验来源的候选技能。不得以新锁自动批准新的知识检查器。

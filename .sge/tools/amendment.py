@@ -1,8 +1,19 @@
 """仅判定新追加的对外动作。历史回放始终使用已登记的 external。"""
 import re
 
+# 寄送类动词自带传递含义。交付类也用于本地工作，只在出现收件或目的关系时参与判断。
+_TRANSFER = (r"(?:寄[出送]|(?:邮|转)寄|寄(?!存|生|托|养|件人|语|放)|电邮|"
+             r"发(?:送)?(?:电邮|邮件)|转[发交]|投递|递[送交]|\b(?:e-?mail|mail|send|forward)\b)")
+_DELIVERY = r"(?:交[付接]|提交|上传)"
+_RECIPIENT_MARKER = r"(?:给|至|到|向|予|往|\bto\s+)"
+_PAYLOAD = r"[\w .《》/+-]{1,48}"
+_RECIPIENT_VALUE = r"(?:[\w@.+/-]{1,80})"
 _ACTION = re.compile(
-    r"推送|对外发布|线上发布|git\s+push\b|外发|对外发送|发送?给|上传到外部|发送到外部", re.I)
+    r"(?P<front_marker>[给向])(?P<recipient>(?:(?![把将])[\w@.+/-]){1,80}?)\s*"
+    rf"(?:(?:把|将)(?P<front_object>{_PAYLOAD}?))?(?P<front_verb>{_TRANSFER}|{_DELIVERY})"
+    rf"|(?P<transfer>{_TRANSFER}|(?:外发|对外发送)(?=\s*{_PAYLOAD}?{_RECIPIENT_MARKER}))"
+    r"|推送|对外发布|线上发布|git\s+push\b|外发|对外发送|发送?给|上传到外部|发送到外部"
+    rf"|(?P<delivery>{_DELIVERY})(?=\s*(?:{_PAYLOAD})?{_RECIPIENT_MARKER})", re.I)
 _QUOTE = re.compile(r'“([^”]*)”|「([^」]*)」|『([^』]*)』|"([^"]*)"|‘([^’]*)’')
 _REFERENCE = re.compile(r"(?:参考材料|附件|仅供参考|仅作参考|引用|仅引用|只引用|历史引用|旧会议原话|旧记录|引文|原话|不需处理|无需处理)\s*[：:]")
 _ROUND = r"(?:本次|这次|本轮|现在|接下来|当前)"
@@ -228,6 +239,56 @@ def _target(action, tail):
     return re.split(suffix, value, 1)[0]
 
 
+
+_TRANSFER_INTRO = re.compile(
+    rf"(?:{_ROUND}|请|务必|需要|应当|先|再|另行?|还要|立即|马上|直接|擅自|对外|"
+    rf"{_DENY.pattern}|please|then|also|canyou|couldyou|wouldyou|donot|don't|never)*"
+    r"(?:(?:把|将)(?P<object>[\w./《》+-]{1,48}))?", re.I)
+_TRANSFER_INSPECT = re.compile(
+    rf"(?:{_ROUND}|请|本地)*(?:{_INSPECT.pattern}|修复|开发|实现|新增|编写|调整|识别|校验|"
+    r"校对|测试|复验|排查|排除|盘点|确认|check|review|update|edit|configure)", re.I)
+_TRANSFER_NOUN = re.compile(
+    r"(?:方式|地址|记录|流程|状态|功能|配置|设置|模板|按钮|规格|说明|指南|接口|"
+    r"address|settings|template|configuration|log|button|workflow)", re.I)
+_TRANSFER_END = re.compile(
+    rf"(?:(?P<object>{_PAYLOAD}?)\s*)?"
+    rf"(?P<marker>{_RECIPIENT_MARKER})\s*(?P<recipient>{_RECIPIENT_VALUE})", re.I)
+_LOCAL_DELIVERY = re.compile(
+    r"(?:本地(?:的)?(?:目录|文件夹|工作区|仓库|归档|磁盘)?|当前工作区|本工作区|本目录|本仓)"
+    r"(?:[./][\w./-]+)?")
+_AMBIGUOUS_RECIPIENT = re.compile(
+    r"^(?:[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该|之前的|原收件人|老地方|"
+    r"收件人$|them$|him$|her$|there$|theirs?$|same$)", re.I)
+_RECIPIENT_EXTRA = re.compile(r"[给向往]|(?:和|及|与).+|(?:原稿|初稿|文档|明细|报告|报表|附件|PDF)$", re.I)
+
+
+def _transfer_target(match, tail, denied):
+    """提取收件对象，词义或短语界限不清时保留暂停。"""
+    if match["recipient"]:
+        recipient = match["recipient"]
+        marker = match["front_marker"]
+        payload = (match["front_object"] or "") + tail
+    else:
+        end = _TRANSFER_END.fullmatch(tail.removesuffix("."))
+        if not end:
+            if denied and not re.search(_RECIPIENT_MARKER, tail, re.I):
+                return ""
+            _pause("寄送或交付的收件对象不清")
+        recipient = end["recipient"]
+        marker = end["marker"]
+        payload = end["object"] or ""
+    if (_AMBIGUOUS_RECIPIENT.search(recipient) or _NEXT.search(recipient)
+            or _DOCUMENT_EDIT.search(recipient) or _ACTION.search(recipient)
+            or _RECIPIENT_EXTRA.search(recipient)):
+        _pause("寄送或交付的收件对象不清")
+    if _NEXT.search(payload) or _DOCUMENT_EDIT.search(payload) or _ACTION.search(payload):
+        _pause("寄送或交付的动作边界不清")
+    delivery = match["delivery"] or re.fullmatch(_DELIVERY, match["front_verb"] or "")
+    if delivery and marker in ("到", "至", "向", "往") and _LOCAL_DELIVERY.fullmatch(recipient):
+        return None
+    return recipient.casefold()
+
+
 def _actions(direct):
     if re.search(r"(?:撤销|撤回|取消)[^。；;，,！!？?\n]*(?:禁令|授权|许可|限制|决定)", direct):
         _pause("外发相关撤销未经核实")
@@ -253,19 +314,39 @@ def _actions(direct):
                 continue
             if _HISTORY.search(prefix) or re.match(r"过(?:了|的|$)", tail):
                 continue
-            if _inspection(prefix, tail):
+            transfer = match["front_verb"] or match["transfer"] or match["delivery"]
+            if transfer:
+                if (_TRANSFER_NOUN.fullmatch(tail.removesuffix("."))
+                        and _TRANSFER_INSPECT.fullmatch(prefix)):
+                    continue
+                intro = _TRANSFER_INTRO.fullmatch(prefix)
+                if not intro or (intro["object"] and (_NEXT.search(intro["object"])
+                                                     or _DOCUMENT_EDIT.search(intro["object"]))):
+                    _pause("寄送或交付的动作边界不清")
+            elif _inspection(prefix, tail):
                 continue
             negations = list(_DENY.finditer(prefix))
             if len(negations) > 1 or re.search(r"不要不|不得不|不能不|非要|不禁止|不反对|不拒绝", prefix):
                 _pause("双重否定或否定范围不清")
             if negations:
                 scope = prefix[negations[0].end():]
-                if not re.fullmatch(r"(?:再|直接|立即|擅自|对外|执行|进行|继续|[把将](?:原稿|文件|结果|新版))*", scope):
+                if not transfer and not re.fullmatch(
+                        r"(?:再|直接|立即|擅自|对外|执行|进行|继续|[把将](?:原稿|文件|结果|新版))*", scope):
                     _pause("否定与外发的关系不明")
                 denied = True
             elif not (denied and re.fullmatch(r"(?:或|或者|、|和|及)", prefix)):
                 denied = False
-            yield denied, _target(match[0], tail)
+            if transfer:
+                denied |= re.search(r"donot|don't|never", prefix, re.I) is not None
+                target = _transfer_target(match, tail, denied)
+                if target is not None:
+                    yield denied, target
+            else:
+                yield denied, _target(match[0], tail)
+
+
+def has_action(text):
+    return bool(_ACTION.search(text))
 
 
 def external(accept, original, explicit):
