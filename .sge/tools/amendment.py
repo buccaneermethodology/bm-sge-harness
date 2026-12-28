@@ -9,7 +9,7 @@ _RECIPIENT_MARKER = r"(?:给|至|到|向|予|往|由|\bto\s+)"
 _PAYLOAD = r"[\w .《》/+-]{1,48}"
 _RECIPIENT_VALUE = r"(?:[\w@.+/-]{1,80})"
 _ACTION = re.compile(
-    r"(?P<front_marker>[给向])(?P<recipient>(?:(?![把将])[\w@.+/-]){1,80}?)\s*"
+    r"(?P<front_marker>[给向])(?P<recipient>(?!本地|当前工作区|本仓)(?:(?![把将])[\w@.+/-]){1,80}?)\s*"
     rf"(?:(?:把|将)(?P<front_object>{_PAYLOAD}?))?(?P<front_verb>{_TRANSFER}|{_DELIVERY}|通知|函告|告知|转达|同步|知会)"
     rf"|(?P<transfer>{_TRANSFER}|(?:外发|对外发送)(?=\s*{_PAYLOAD}?{_RECIPIENT_MARKER}))"
     r"|推送|对外发布|线上发布|git\s+push\b|外发|对外发送|发送?给|上传到外部|发送到外部"
@@ -17,7 +17,7 @@ _ACTION = re.compile(
 _QUOTE = re.compile(r'“([^”]*)”|「([^」]*)」|『([^』]*)』|"([^"]*)"|‘([^’]*)’')
 _REFERENCE = re.compile(r"(?:参考材料|附件|仅供参考|仅作参考|引用|仅引用|只引用|历史引用|旧会议原话|旧记录|引文|原话|不需处理|无需处理)\s*[：:]")
 _ROUND = r"(?:本次|这次|本轮|现在|接下来|当前)"
-_NOW = re.compile(_ROUND + r"(?:仍|还|再|请|需|要|必须|禁止|不|把|将|立即|执行|推送|外发)")
+_NOW = re.compile(_ROUND)
 _DENY = re.compile(r"禁止|严禁|不得|不要|不需要|不用|不许|无需|不必|不允许|不能|不可|不准|不再|不|别|勿")
 _HISTORY = re.compile(r"(?:已经|曾经|已|上次|此前|之前|昨天|昨日)(?:完成|被)?$")
 _BOUNDARY = re.compile(r"[。；;，,！!？?\r\n]+|但是|但|而是|然后|并且|并(?!非)|同时|随后")
@@ -238,7 +238,7 @@ def _target(action, tail):
     if not match:
         return ""
     value = match[1].casefold()
-    if re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的", value):
+    if re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的|原先|此前|先前|原来", value):
         _pause("外发目标指代不清")
     # 次数与后续动作不是目标名称。保留真正的名称，无法确认分离时由冲突检查暂停。
     suffix = r"(?:共|各)?[一二两三四五六七八九十百0-9]+(?:次|遍)|之后|以后|然后|后(?=再|请|保留|继续)"
@@ -263,7 +263,7 @@ _LOCAL_DELIVERY = re.compile(
     r"(?:本地(?:的)?(?:目录|文件夹|工作区|仓库|归档|磁盘)?|当前工作区|本工作区|本目录|本仓)"
     r"(?:[./][\w./-]+)?")
 _AMBIGUOUS_RECIPIENT = re.compile(
-    r"^(?:[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该|之前的|原收件人|老地方|"
+    r"^(?:[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该|之前的|原收件人|原先|此前|原来|先前|老地方|"
     r"收件人$|them$|him$|her$|there$|theirs?$|same$)", re.I)
 _RECIPIENT_EXTRA = re.compile(r"[给向往]|(?:和|及|与).+|(?:原稿|初稿|文档|明细|报告|报表|附件|PDF)$", re.I)
 
@@ -275,6 +275,8 @@ def _transfer_target(match, tail, denied):
         marker = match["front_marker"]
         payload = (match["front_object"] or "") + tail
     else:
+        # 邮箱描述和地址共同出现时保留实际地址作为授权目标。
+        tail = re.sub(r"((?:至|到|给|往))([\w.-]{1,24}(?:邮箱|信箱))\s+([\w.-]+@[\w.-]+)$", r"\1\3", tail)
         end = _TRANSFER_END.fullmatch(tail.removesuffix("."))
         if not end and match["transfer"] in ("快递", "邮递") and re.fullmatch(r"托运[\w.-]+(?:方|公司|客户)", tail):
             end = _TRANSFER_END.fullmatch("给" + tail[2:])
@@ -304,6 +306,9 @@ def _actions(direct):
         _pause("外发相关撤销未经核实")
     if re.search(r"(?:本次|这次|本轮|现在|当前)(?:也|还|仍然|仍)?(?:一样|照旧|同上|如此)", direct):
         _pause("请明确本次沿用的动作和目标")
+    # 只接受两个明确的并列收件人共享同一动作，分别参与禁令冲突核验。
+    direct = re.sub(rf"(^|[。；;，,])(?:请)?(?:给|向)({_PARTY})(?:和|与|及)({_PARTY})同时(发送|寄出|邮寄)([\w. ]{{1,48}})(?=$|[。；;，,])",
+                    r"\1向\2\4\5。向\3\4\5", direct)
     for part in _BOUNDARY.split(direct):
         reference = _REFERENCE.search(part)
         if reference:
@@ -313,13 +318,25 @@ def _actions(direct):
         # 只读查阅有完整名词边界时不提出新的动作。
         if re.fullmatch(rf"(?:请|只|仅)*(?:{_INSPECT.pattern})(?:已)?(?:发|交|递|转|寄|送|发送|寄出)给[\w.-]{{1,32}}的(?:历史|旧)?(?:记录|清单|日志|凭证|回执|明细)", part.strip()):
             continue
+        if re.fullmatch(rf"(?:请|只|仅)*(?:{_INSPECT.pattern})(?:寄往|发往|送往){_PARTY}的(?:旧|历史|原始)?(?:快递|邮件|寄送)?(?:记录|明细|回执)", part.strip()):
+            continue
+        if re.fullmatch(rf"(?:请|只|仅)*(?:{_INSPECT.pattern})(?:对外)?发放(?:名单|清单|记录)的(?:字段|格式|内容)", part.strip()):
+            continue
         if not _ACTION.search(part) and _RECIPIENT_CUE.search(part):
             # 单独的“给”也可引出待编辑的对象，不足以判定存在接收人。
             compact = re.sub(r"\s+", "", part)
+            answer = re.fullmatch(rf"(?:请|先|本次)*(?:给|向|对)(?P<party>{_PARTY})(?:作|做)?(?:回(?:一?封|一?条)?{_CHANNEL}|{_CHANNEL}(?:回复|答复))(?:的询问)?[。.]?", compact)
+            if answer and not _AMBIGUOUS_RECIPIENT.search(answer["party"]):
+                yield False, answer["party"].casefold()
+                continue
             contact = _CONTACT_DIRECT.search(compact)
             if contact:
                 head = compact[:contact.start()]
                 intro = _TRANSFER_INTRO.fullmatch(head)
+                if (re.fullmatch(rf"(?:请|本次|明确)*(?:不要|禁止|不得|勿|不必)", head)
+                        and not contact["message"] and not _AMBIGUOUS_RECIPIENT.search(contact["party"])):
+                    yield True, contact["party"].casefold()
+                    continue
                 if (intro and not _AMBIGUOUS_RECIPIENT.search(contact["party"]) and not _DENY.search(head) and not _NEXT.search(contact["message"])
                         and not re.search(r"是否|吗|撤销|取消|待核|如果|未经", compact)):
                     yield False, contact["party"].casefold()
@@ -373,7 +390,7 @@ def _actions(direct):
 
 
 # 收件关系也能独立提示风险。词库未覆盖的传递动词不能退回普通本地成功。
-_PARTY = r"(?:[甲乙丙丁戊己庚辛壬癸]方|客户|外部|厂商|供应商|合作单位|合作方|收件人|第三方|主管|对方|联系人|[\w.-]+@[\w.-]+)"
+_PARTY = r"(?:[甲乙丙丁戊己庚辛壬癸]方|客户|外部|厂商|供应商|[\u4e00-\u9fff]{1,5}(?:经理|主管|女士|先生|老师|公司|负责人|总监|专员|代表|收件人)|(?:采购|需求|承接|委托|签约|接收|业务|项目|销售|配送|对接|合作|外包|执行|服务|供货|收货|监管|主办|承办)方|合作单位|合作方|收件人|第三方|主管|对方|联系人|[\w.-]+@[\w.-]+)"
 _CHANNEL = r"(?:邮件|电子邮件|电邮|短信|传真|电话|微信|邮箱|私信|快递|信函)"
 _CONTACT = r"(?:通知|告知|函告|函送|知会|电告|通报|转达|转告|致函|致电|联系|答复|回复|报送|报备|呈交|递交|提交|转办|移送|分送|抄送|寄送|送达|交付|交接|分发|派送|传送|送往|传达|共享|分享|披露|公布|交予|交由|提供)"
 _RECIPIENT_CUE = re.compile(
@@ -382,14 +399,15 @@ _RECIPIENT_CUE = re.compile(
     rf"|{_PARTY}.{{0,24}}(?:签收|查收|收件|收取|接收|收悉)"
     rf"|(?:{_CONTACT}|{_CHANNEL}).{{0,36}}{_PARTY}"
     rf"|{_PARTY}.{{0,32}}(?:{_CONTACT}|{_CHANNEL}(?:告知|转达|联系))"
+    rf"|(?:向|给|对)[\w.-]{{1,18}}(?:回(?:一?封|一?条)?{_CHANNEL}|{_CHANNEL}(?:回复|答复)|代为流转)"
     rf"|(?:把|将).{{1,64}}给(?!出|定|的)[\w@]+"
     rf"|(?:{_CONTACT}|[捎带递送交转寄传发])给(?!出|定|的)[\w@]+"
     rf"|(?:请|务必|再|现在|先|立即|直接|^)(?:用|通过|以)?{_CHANNEL}(?:通知|告知|联系|转达|知会|回复)[\w@]+"
-    rf"|(?:请|务必|再|现在|先|立即|直接|^)(?:通知|函告|转告|告知|致函|致电|转达|知会|电告|联络|电传)(?!功能|设置|记录|模板|按钮|日志|说明|文案|接口|配置)[\w@]+"
+    rf"|(?:请|务必|再|现在|先|立即|直接|^)(?:通知|函告|转告|告知|致函|致电|转达|知会|电告|联络|电传|联系)(?!功能|设置|记录|模板|按钮|日志|说明|文案|接口|配置)[\w@]+"
     rf"|(?:{_CONTACT}|邮寄|传递).{{0,48}}[\w.-]+@[\w.-]+")
 # 可解析的直接通知也受条件、历史、否定和撤销的通用约束。
 _CONTACT_DIRECT = re.compile(
-    rf"(?:(?:用|通过|以)?{_CHANNEL})?(?:通知|告知|函告|知会|电告|通报|转达|转告|致函|致电|联系|函送|电传|(?:提交|投送|传至|递交)(?:[\w.-]{{0,12}})?(?:邮箱|信箱|地址)\s*)"
+    rf"(?:(?:用|通过|以)?{_CHANNEL})?(?:通知|告知|函告|知会|电告|通报|转达|转告|致函|致电|联系|函送|电传|回复|答复|(?:提交|投送|传至|递交)(?:[\w.-]{{0,12}})?(?:邮箱|信箱|地址)\s*)"
     rf"(?P<party>{_PARTY})(?P<message>.*)")
 
 
