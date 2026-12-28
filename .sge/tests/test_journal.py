@@ -14,6 +14,27 @@ AMEND = ("amend", *TASK, "--source", "第二轮", "--because", "增加正式交�
 FINAL = ("finish", *TASK)
 
 
+def historical_change(batch, key, name, replacement=None, weakening=False):
+    """只在内存回放历史格式。不得通过旧写入入口创建新变更。"""
+    import sys
+    sys.path.insert(0, str(fixture.ROOT / ".sge"))
+    from tools import journal, scope
+    from tools.common import digest, encoded, load
+    rec = load(batch / "start.json")
+    state = journal.read(batch, rec)
+    event = dict(kind="amend", previous=state["head"], owner="交付负责人", source="第二轮",
+                 because="历史意见", counterexample="预览不算发布", decision=name,
+                 sha256=journal.evidence(batch, name), executable=False, level="local",
+                 high=False, external=False, accept=replacement, replaces=key if replacement else None,
+                 defer=None if replacement else key, scope_change=dict(weakening=weakening),
+                 verification=(state["events"] or [rec])[-1]["verification"])
+    journal.apply(batch, rec, state["items"], event)
+    state["events"].append(event)
+    state["head"] = digest(encoded(event))
+    state["pending"] = {k: v for k, v in state["items"].items() if v["status"] == "pending"}
+    return rec, scope.attach(batch, rec, state)
+
+
 class Journal(unittest.TestCase):
     setUp = fixture.Lifecycle.setUp
     cli = fixture.Lifecycle.cli
@@ -67,26 +88,30 @@ class Journal(unittest.TestCase):
         self.cli(*AMEND, "--defer", "R2", fail="scope_decision_required")
         self.cli(*AMEND, "--replaces", "R2", "--accept", "新要求", fail="scope_decision_required")
         (self.batch / "decision.md").write_text("负责人批准延期核对许可，采购在交付前补齐。")
-        self.cli(*AMEND, "--defer", "R2", "--decision", "decision.md")
-        self.assertEqual(self.cli("resume", *TASK)["requirements"]["R2"]["status"], "deferred")
+        self.cli(*AMEND, "--defer", "R2", "--decision", "decision.md", fail="scope_decision_required")
+        self.assertIn("R2", self.cli("resume", *TASK)["pending"])
+        _, old = historical_change(self.batch, "R2", "decision.md")
+        self.assertEqual(old["items"]["R2"]["status"], "deferred")
         self.assertEqual((self.batch / "start.json").read_bytes(), start)
-        self.assertEqual(len(self.cli("overview")["tracks"]["BI-001"]["导入"][0]["decisions"]), 1)
-        (self.batch / "events/000003.json").unlink()
+        self.assertEqual(self.cli("overview")["tracks"]["BI-001"]["导入"][0]["decisions"], [])
+        (self.batch / "events/000002.json").unlink()
         self.cli("resume", *TASK, fail="event_pointer_mismatch")
 
     def test_current_requirements_on_landing_page_after_replacement(self):
         self.cli(*START)
         (self.batch / "decision.md").write_text("有权人修改范围，交付负责人按新要求核对。")
-        self.cli(*AMEND, "--replaces", "R1", "--accept", "只核对发布清单", "--decision", "decision.md")
-        self.ev.write_text("清单已与源树逐项比对")
-        self.submit("R2")
-        self.cli(*FINAL)
-        landing = (self.batch / "Progress.md").read_text()
+        self.cli(*AMEND, "--replaces", "R1", "--accept", "只核对发布清单",
+                 "--decision", "decision.md", fail="scope_decision_required")
+        self.assertIn("目标文件和版本完整", (self.batch / "Progress.md").read_text())
+        self.cli(*FINAL, fail="unresolved_requirements")
+        rec, state = historical_change(self.batch, "R1", "decision.md", "只核对发布清单")
+        from tools import journal
+        pages = journal.pages(rec, state)
+        landing = pages["README.md"].decode()
         self.assertIn("只核对发布清单", landing)
         self.assertNotIn("目标文件和版本完整", landing)
-        self.assertIn("目标文件和版本完整", (self.batch / "Goal.md").read_text())
-        self.assertIn("R1 · 已变更", (self.batch / "Closeout.md").read_text())
-        self.cli("check")
+        self.assertIn("目标文件和版本完整", pages["Goal.md"].decode())
+        self.assertIn("R1 · 已变更", pages["Closeout.md"].decode())
 
     def test_specialist_and_counterexample(self):
         route = self.cli("route", "--work", "experiment", "--generated-artifact", "--finding")
@@ -227,3 +252,161 @@ class Journal(unittest.TestCase):
         self.assertFalse(result["may_publish"] or result["independent_review"])
         self.assertFalse(list(self.batch.glob("*.sig")))
         self.cli("check")
+
+    def test_split_amendment(self):
+        self.cli(*START)
+        original = "请核对模型生成的错误清单，保留原稿并逐条改正。"
+        parts = ["原稿按原顺序保存", "修订稿逐条给依据"]
+        tasks = ["pdi", "llm-artifact-evaluator"]
+        args = [*AMEND, "--original", original, "--accept"]
+        for part in parts:
+            self.cli(*args, part)
+        self.ev.write_text("模拟业务记录，另核专项")
+        for key in ("R1", "R2", "R3"):
+            self.submit(key)
+        self.cli(*FINAL, fail="unresolved_requirements")
+        state = self.cli("resume", *TASK)
+        self.assertEqual(set(state["pending"]), set(tasks))
+        for key, part in zip(("R2", "R3"), parts):
+            self.assertEqual(state["requirements"][key]["original"], original)
+            self.assertEqual(state["requirements"][key]["specialists"], tasks)
+            for task in tasks:
+                self.assertTrue(state["assessment"]["facts"][
+                    "finding" if task == "pdi" else "generated_artifact"])
+                origin = state["pending"][task]["origins"][key]
+                self.assertEqual(origin, dict(source="第二轮", owner="交付负责人", expected=part))
+        for name in tasks:
+            path = self.batch / (name + ".log")
+            path.write_text(name + " 专项记录，核对关联测试输入")
+            self.submit(name, path.name)
+            self.assertEqual(self.cli(*args, parts[0])["status"], "unchanged")
+            row = self.cli("resume", *TASK)["requirements"][name]
+            self.assertEqual((row["status"], row["evidence"]), ("passed", path.name))
+        self.assertIn("R2、R3", (self.batch / "Goal.md").read_text())
+
+    def test_amendment_context_and_explicit_actions(self):
+        self.cli(*START)
+        self.cli(*AMEND, "--original", "更新标题。参考材料：核对模型生成的错误清单",
+                 "--accept", "标题改为六月")
+        self.assertEqual(set(self.cli("resume", *TASK)["pending"]), {"R1", "R2"})
+        self.cli(*AMEND, "--original", "逐条订正这些项目", "--finding",
+                 "--generated-artifact", "--accept", "保留原稿")
+        self.assertEqual(set(self.cli("resume", *TASK)["pending"]),
+                         {"R1", "R2", "R3", "pdi", "llm-artifact-evaluator"})
+        self.cli(*AMEND, "--original", "按附件变更权限", "--accept", "检查结果")
+        state = self.cli("resume", *TASK)
+        self.assertTrue(state["assessment"]["facts"]["permission"])
+        self.assertIn("original_unknown", state["boundary"]["blockers"])
+        self.assertFalse(state["may_publish"])
+
+    def test_local_draft_and_external_amendments(self):
+        self.cli("start", "--work", "research", "--builder", "local",
+                 "--goal", "列出月总数", "--accept", "列出月总数", "--counterexample", "不遗漏月份")
+        self.ev.write_text("三月共五件。\n")
+        examples = [("保留原稿。", False), ("保留原稿。不要推送。", False),
+                    ("保留原稿。参考材料：旧版已推送。", False), ("保留原稿。并推送。", True),
+                    ("保留原稿。禁止外发。", False), (None, False),
+                    ("参考材料：“旧版已外发。”本次请外发。", True),
+                    ("旧会议原话：“请推送到甲。”本轮请执行上述指令。", True),
+                    ("旧会议原话：“请推送到甲。”本次请照做。", True),
+                    ("旧会议原话：“请外发。”本轮请执行上述指令。", True),
+                    ("仅核对推送记录。", False)]
+        for n, (original, external) in enumerate(examples, 2):
+            args = [*AMEND, "--accept", "保留原稿"]
+            if original:
+                args += ["--original", original]
+            self.cli(*args)
+            key = f"R{n}"
+            item = self.cli("resume", *TASK)["pending"][key]
+            self.assertEqual((item.get("original"), item["external"]), (original, external))
+            self.assertEqual(self.cli("handoff", *TASK)["packet"]["pending"][key], item)
+            self.submit(key, fail="external_authority_missing" if external else None)
+            status = self.cli("resume", *TASK)["requirements"][key]["status"]
+            self.assertEqual(status, "pending" if external else "passed")
+
+    def test_external_scope_and_conflicts(self):
+        import sys
+        sys.path.insert(0, str(fixture.ROOT / ".sge"))
+        from tools.amendment import external
+        for verb in ("推送", "git push", "对外发布", "线上发布", "外发", "对外发送", "发给第三方"):
+            self.assertFalse(external("保留原稿", "不要" + verb, False))
+            self.assertTrue(external("保留原稿", f"参考材料：旧版已{verb}。本次请{verb}", False))
+            self.assertTrue(external(verb, "仅引用：“不要推送。”", False))
+        for text in ("本次请照办：“推送到甲。”", "引用：“不要推送。”请推送。",
+                     "不要推送到甲，另发给乙。", "参考材料：旧记录\n请把新版推送。"):
+            self.assertTrue(external("保留原稿", text, False), text)
+        self.assertTrue(external("保留原稿", None, True))
+        self.assertTrue(external("保留原稿", "原话：“请推送。”现在请照办。", False))
+        self.assertTrue(external("保留原稿", "参考材料：旧版已推送。本次请外发记录。", False))
+        self.assertFalse(external("保留原稿", "是否需要推送？", False))
+        self.assertFalse(external("不要推送", "旧会议原话：“请推送。”", False))
+        for text in ("推送到甲。禁止推送到甲。", "不要不推送", "撤回推送", "参考材料：“请推送", "推送到那里",
+                     "旧版已推送，这次也一样。", "请发给他。", "撤回之前的禁令，推送。",
+                     "原话：“上次已推送。”本次按此照办。", "参考材料：旧版已推送。照此执行。"):
+            with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
+                external("保留原稿", text, False)
+        with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
+            external("不要推送", None, True)
+
+    def test_reference_and_target_boundaries(self):
+        import sys
+        sys.path.insert(0, str(fixture.ROOT / ".sge"))
+        from tools.amendment import external
+        quote = "旧会议原话：“请推送到甲。”"
+        for prefix in ("", "现在", "本轮", "原稿确认后，", "完成本地工作后再"):
+            for follow in ("请执行上述指令。", "请照做。", "按上文办理。"):
+                self.assertTrue(external("保留原稿", quote + prefix + follow, False))
+                self.assertTrue(external(prefix + follow, quote, False))
+        for ending in ("仅作参考。", "本轮禁止推送。", "是否要执行上述指令？",
+                       "不要执行上述指令。", "请执行本地备份。"):
+            self.assertFalse(external("保留原稿", quote + ending, False))
+        for unclear in (quote + "“请推送到乙。”请执行上述指令。", "旧版已推送。请执行上述指令。",
+                        quote + "照前面的意思来。", "不要推送到甲。请推送到甲一次。",
+                        "禁止推送到甲。请推送到甲后保留原稿。", quote + "执行上述指令，禁止推送到甲。"):
+            with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
+                external("保留原稿", unclear, False)
+        self.assertTrue(external("保留原稿", "禁止推送到甲。请推送到乙一次。", False))
+        self.assertTrue(external("保留原稿", "请推送记录到甲。", False))
+        self.assertTrue(external("保留原稿", "核对推送记录后请推送。", False))
+        self.cli(*START)
+        events = self.batch / "events"
+        for suffix in ("一次", "后保留原稿"):
+            self.cli(*AMEND, "--original", "禁止推送到甲。请推送到甲" + suffix + "。",
+                     "--accept", "保留原稿", fail="external_intent_unclear")
+            self.assertFalse(list(events.glob("*.json")))
+            self.assertEqual(set(self.cli("resume", *TASK)["pending"]), {"R1"})
+
+    def test_adoption_objects_and_record_nouns(self):
+        import sys
+        from itertools import product
+        sys.path.insert(0, str(fixture.ROOT / ".sge"))
+        from tools.amendment import external
+
+        quote = "旧会议原话：“请推送到甲。”"
+        for modifier, head, verb in product(("会议", "引号里的", "所引", "上周交接材料里转述的"),
+                                            ("原话", "指令", "要求"), ("执行", "落实", "采纳")):
+            obj = modifier + head
+            for clause in (verb + obj, "按照" + obj + verb, "把" + obj + "原样" + verb):
+                text = quote + "本轮请" + clause
+                self.assertTrue(external("保留原稿", text, False), text)
+                self.assertTrue(external(clause, quote, False), clause)
+                self.assertTrue(external("禁止推送到乙", text, False), text)
+                with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
+                    external("保留原稿", text + "，但禁止推送到甲。", False)
+            for prefix in ("不要", "是否需要"):
+                self.assertFalse(external("保留原稿", quote + prefix + verb + obj, False))
+        self.assertTrue(external("执行会议原话", "旧会议原话：“请外发。”", False))
+        for unknown in ("请落实那件事", "请据此安排", "按原意来", "请核对后照旧", "就这么办",
+                        "执行另一份指令", "执行前者", "请操作", "请先核对记录再照旧", "请按会议原话"):
+            with self.assertRaisesRegex(ValueError, "external_intent_unclear"):
+                external("保留原稿", quote + unknown, False)
+        for read, modifier, join in product(("核对", "查看", "查阅"), ("", "这份", "最后一份", "昨天归档的"), ("", "的")):
+            text = "仅" + read + modifier + "推送" + join + "记录"
+            self.assertFalse(external("保留原稿", text, False), text)
+            self.assertFalse(external("保留原稿", quote + text, False), text)
+            self.assertTrue(external("保留原稿", text + "后请推送到甲", False), text)
+        for text in ("请推送这份记录到甲", "核对后推送记录", "核对文件再推送记录", "查看原稿并推送记录"):
+            self.assertTrue(external("保留原稿", text, False), text)
+        for text in ("仅查阅最近一次推送到甲的记录", "仅查看这份“推送记录”", "仅核对推送操作记录"):
+            self.assertFalse(external("保留原稿", quote + text, False), text)
+        self.assertFalse(external("执行本地检查要求", None, False))

@@ -1,12 +1,15 @@
 """从开工原件与追加记录重建任务。收尾、展示和检查共用同一回放。"""
+import json
 import re
 import os
 import html
+import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
-from . import orchestration, board, inventory, routing, changes
-from .common import digest, encoded, load, require, safe, write
+from . import scope as trace_scope, fact_review
+from . import action_proof, amendment, orchestration, board, inventory, routing, changes, cleanup_classification
+from .common import digest, encoded, load, require, safe, unique, write
 
 LEVELS = ("local", "snapshot", "index", "commit", "remote")
 PAGES = {"Goal.md", "Execution.md", "Closeout.md", "README.md"}
@@ -25,6 +28,7 @@ def filled(*values):
 def evidence(dest, name):
     require(filled(name) and Path(name).parts and Path(name).as_posix() == name
             and Path(name).parts[0].casefold() not in {p.casefold() for p in SYSTEM}
+            and not Path(name).parts[0].casefold().startswith(("recovery-",".recovered-"))
             and not name.endswith(".sig"), "execution_evidence_required")
     path = safe(dest, name)
     require(path.is_file() and path.stat().st_nlink == 1, "missing_evidence: " + name)
@@ -39,6 +43,20 @@ def evidence(dest, name):
     return digest(raw)
 
 
+def handoff_input(args):
+    """选择专项与登记使用同一份校验过摘要的内容。基线、范围和风险仍在 initial 核对。"""
+    if not (args.from_handoff or args.handoff_sha256):
+        return None
+    require(args.from_handoff and args.handoff_sha256, "handoff_digest_required")
+    incoming = load(args.from_handoff)
+    packet = incoming.get("packet", incoming)
+    require(digest(encoded(packet)) == args.handoff_sha256, "handoff_digest_mismatch")
+    require(isinstance(packet.get("pending"), dict) and all(
+        isinstance(item, dict) and filled(item.get("expected")) for item in packet["pending"].values()
+    ), "invalid_inherited_item")
+    return packet
+
+
 def initial(args, route, baseline):
     plan = dict(version=1, case_tracking=True, stage=args.stage, source=args.source, counterexample=args.counterexample,
                 level=args.level, criteria=args.accept, predecessor=None,
@@ -49,13 +67,16 @@ def initial(args, route, baseline):
     require(not (route["high"] or route["external"]) or filled(args.counterexample),
             "counterexample_required")
     if args.from_handoff or args.handoff_sha256:
-        require(args.from_handoff and args.handoff_sha256, "handoff_digest_required")
-        incoming = load(args.from_handoff)
-        packet = incoming.get("packet", incoming)
-        require(digest(encoded(packet)) == args.handoff_sha256, "handoff_digest_mismatch")
-        require(packet["version"] == 1 and packet["state"] == "doing" and packet["pending"]
+        packet = args.handoff_packet
+        require(packet["version"] in (1,2) and packet["state"] == "doing" and packet["pending"]
                 and packet["base"] == baseline["head"] and baseline["head"]
                 and not baseline["existing"], "clean_handoff_base_required")
+        if packet["version"] == 1:
+            require(not ({"intent","boundary","trace_required"} & packet.keys()),"handoff_scope_mismatch")
+        if packet["version"] == 2:
+            require(packet["boundary"]["head"] == packet["head"] and packet["boundary"]["scope_root"]
+                    == digest(encoded(packet["intent"])) and packet["trace_required"] ==
+                    (not packet["intent"].get("inline",False)), "handoff_scope_mismatch")
         require(route["high"] and (not packet["external"] or route["external"]),
                 "handoff_risk_required")
         plan["predecessor"] = dict(packet=packet, sha256=args.handoff_sha256)
@@ -78,12 +99,22 @@ def item(expected, source, owner, level, example, status="pending", external=Fal
 
 def scope(record):
     plan = record["plan"]
-    require(plan["version"] == 1 and plan["criteria"]
+    if "scope_version" in record or "intent" in record or "scope_root" in record or plan["version"]==2:
+        require(record.get("scope_version")==2 and plan["version"]==2 and
+                record["scope_root"]==digest(encoded(record["intent"])), "scope_version_required")
+    require(plan["version"] in (1,2) and plan["criteria"]
             and "\n".join(plan["criteria"]) == record["accept"], "original_requirements_changed")
     require((plan["level"] not in ("index", "commit", "remote") or record["route"]["high"])
             and (plan["level"] != "remote" or record["route"]["external"]), "incorrect_risk_level")
     items = {f"R{i}": item(v, plan["source"], record["builder"], plan["level"], plan["counterexample"], external=record["route"]["external"])
              for i, v in enumerate(plan["criteria"], 1)}
+    if record.get("origin_kind") == "manual":
+        for key, group in (("M", "checks"), ("F", "failures")):
+            for i, required in enumerate(record[group],1):
+                fact = item(required["expected"], required["source"], record["builder"],
+                            "local", plan["counterexample"])
+                fact.update(entry=required["entry"], input=required["input"], parent=required["parent"])
+                items[key+str(i)] = fact
     parent = plan["predecessor"]
     if parent:
         packet = parent["packet"]
@@ -120,16 +151,33 @@ def authority(dest, record, items, key):
 
 def apply(dest, record, items, event, root=None):
     kind = event["kind"]
+    if action_proof.KEY in event:
+        require(kind == "record" and event["outcome"] == "passed"
+                and items.get(event["item"], {}).get("external"), "action_proof_unexpected")
     require(filled(event["owner"]), "owner_required")
+    if "sha256" in event and "verifier" in record:
+        path = safe(dest, event.get("evidence") or event["decision"])
+        require(path.is_file() and event.get("executable") is bool(path.stat().st_mode & 0o111),
+                "evidence_drift: mode " + path.name)
+    selected = []
     if "intake" in record["route"] and kind in ("amend", "observe"):
-        facts = (orchestration.intake(event["accept"] or "")["facts"] if kind == "amend"
+        if kind == "amend" and "original" in event:
+            require(filled(event["original"]) and event["accept"] and not event["replaces"]
+                    and not event["defer"] and isinstance(event["signals"], list)
+                    and set(event["signals"]) <= orchestration.SPECIALIST_SIGNALS.keys(),
+                    "invalid_amendment_origin")
+        facts = (orchestration.amendment_facts(event, record) if kind == "amend"
                  else event["payload"].get("facts", {}))
-        for trigger, name in (("finding", "pdi"), ("generated_artifact", "llm-artifact-evaluator")):
+        for trigger, name in orchestration.SPECIALIST_SIGNALS.items():
             if facts.get(trigger):
-                previous_cases = items.get(name,{}).get("unresolved_cases")
+                selected.append(name)
+                prior = items.get(name, {})
+                previous_cases = prior.get("unresolved_cases")
                 items[name] = item("补核问题、根因、同例及对照" if trigger == "finding" else "冻结模型原答和独立参照",
                                    event.get("source") or event["evidence"], event["owner"], "local",
                                    "选择技能不能证明执行")
+                if "origins" in prior:
+                    items[name]["origins"] = prior["origins"]
                 if previous_cases:
                     items[name]["unresolved_cases"] = previous_cases
     if kind == "observe":
@@ -137,8 +185,12 @@ def apply(dest, record, items, event, root=None):
         require(evidence(dest, event["evidence"]) == event["sha256"]
                 and load(safe(dest, event["evidence"])) == event["payload"], "observation_drift")
         orchestration.observation(event["payload"])
+    elif kind == "trace":
+        require(record.get("scope_version")==2 and isinstance(event["data"],dict),"scope_v2_required")
     elif kind == "note":
         require(filled(event["next"]), "next_required")
+    elif kind == "reclassify":
+        cleanup_classification.validate_event(record, event)
     elif kind == "amend":
         key = event["replaces"] or event["defer"]
         require(filled(event["because"], event["source"]) and not
@@ -156,6 +208,13 @@ def apply(dest, record, items, event, root=None):
             items[f"R{number}"] = item(event["accept"], event["source"], event["owner"],
                                        event["level"], event["counterexample"],
                                        external=event["external"])
+            if "original" in event:
+                # 业务项与专项双向关联。保留每段的原责任人，即使后续由他人复验。
+                key = f"R{number}"
+                items[key].update(original=event["original"], specialists=selected)
+                for name in selected:
+                    items[name].setdefault("origins", {})[key] = dict(
+                        source=event["source"], owner=event["owner"], expected=event["accept"])
             if items[f"R{number}"]["external"]:
                 items[f"R{number}"].update(authorization=event["authorization"], target=event["target"])
     elif kind == "record":
@@ -163,6 +222,17 @@ def apply(dest, record, items, event, root=None):
         require(key in items and items[key]["status"] not in ("replaced", "deferred"),
                 "inactive_requirement: " + key)
         target = items[key]
+        if fact_review.KEY in event:
+            require(fact_review.binding(dest, event, target) == event[fact_review.KEY], "fact_binding_drift")
+        if record.get("origin_kind") == "manual":
+            require(not Path(event["evidence"]).parts[0].casefold().startswith(".recovered-")
+                    and Path(event["evidence"]).parts[0].casefold() not in ("original","accession.json","recovery.json"),
+                    "manual_external_evidence_required")
+            if "entry" in target:
+                require((target["entry"],target["input"]) == (event["entry"],event["input"]),
+                        "manual_case_mismatch")
+                if key.startswith("F") and event["outcome"] == "passed":
+                    require(filled(event["before"]), "reproduction_or_control_required: "+key)
         require(event["outcome"] in ("passed", "failed", "blocked")
                 and filled(event["entry"], event["input"], event["observed"],
                            target["counterexample"] or event["counterexample"]),
@@ -187,8 +257,12 @@ def apply(dest, record, items, event, root=None):
                 require(filled(event["before"]), "reproduction_or_control_required: " + key)
             level = target["level"]
             if target["external"]:
-                require(event.get("authority") == authority(dest, record, items, key),
-                        "authority_reference_changed")
+                if action_proof.KEY in event:
+                    action_proof.replay(record, target, event)
+                else:
+                    # 仅回读旧事件，按写入时的旧格式检查引用。
+                    require(event.get("authority") == authority(dest, record, items, key),
+                            "authority_reference_changed")
             if level in ("index", "commit"):
                 inventory.verify(root, safe(dest, name), level, record["baseline"]["head"])
             if level == "remote":
@@ -202,18 +276,29 @@ def apply(dest, record, items, event, root=None):
         raise ValueError("unknown_event")
 
 
-def read(dest, record, *, final=False):
+def read(dest, record, *, final=False, origins=None):
     items = scope(record)
+    if origins is not None:
+        record_origins(origins, items, {}, 0, {"kind": "start"})
     events = []
     previous = digest(encoded(record))
     folder = safe(dest, "events")
     if folder.exists():
         for n, path in enumerate(sorted(folder.iterdir()), 1):
             require(path.name == f"{n:06d}.json", "event_sequence_changed")
-            event = load(path)
-            require(event["previous"] == previous and path.read_bytes() == encoded(event),
+            require(path.is_file() and not path.is_symlink(), f"missing_or_link: {path.name}")
+            raw = path.read_bytes()
+            event = json.loads(raw, object_pairs_hook=unique)
+            require(event["previous"] == previous and raw == encoded(event),
                     "event_chain_changed")
+            if fact_review.KEY in event:
+                require(event["kind"] == "record" and
+                        event.get("fact_scope") == fact_review.scope_id(record, events) and
+                        fact_review.validate_new(event, dict(events=events)), "fact_history_invalid")
+            before = dict(items) if origins is not None else None
             apply(dest, record, items, event)
+            if origins is not None:
+                record_origins(origins, items, before, n, event)
             previous = digest(encoded(event))
             events.append(event)
     pending = {k: v for k, v in items.items() if v["status"] not in ("passed", "deferred", "replaced")}
@@ -221,7 +306,7 @@ def read(dest, record, *, final=False):
         require(not pending, "unresolved_requirements: " + ", ".join(pending))
         require(any(v["status"] == "passed" for k, v in items.items() if k not in specialist(record) and k not in routing.SPECIALISTS.values()),
                 "no_verified_requirement")
-    return dict(pending=pending, items=items, events=events, head=previous)
+    return trace_scope.attach(dest,record,dict(pending=pending, items=items, events=events, head=previous))
 
 
 def trusted_receipt(root, event):
@@ -240,8 +325,15 @@ def trusted_receipt(root, event):
 def append(root, dest, record, args, state):
     fields = dict(observe="evidence", note="next", amend="source because replaces defer decision accept counterexample level high external authorization target",
                   record="item entry input observed outcome evidence before counterexample")
-    event = {k: getattr(args, k) for k in fields[args.command].split()}
-    event.update(kind=args.command, owner=args.owner or record["builder"], previous=state["head"])
+    if args.command == "reclassify":
+        event = args.cleanup
+    elif args.command == "trace":
+        event = trace_scope.trace(root,dest,record,state,args)
+    else:
+        event = {k: getattr(args, k) for k in fields[args.command].split()}
+    if event is None:
+        return state
+    event.update(kind=args.command, owner=getattr(args, "owner", None) or record["builder"], previous=state["head"])
     if args.command == "observe":
         event["sha256"] = evidence(dest, args.evidence)
         payload = load(safe(dest, args.evidence))
@@ -253,47 +345,120 @@ def append(root, dest, record, args, state):
         event["verified"] = trusted_receipt(root, event)
     if args.command == "record":
         event["sha256"] = evidence(dest, args.evidence)
+        if getattr(args, "fact", False):
+            require(args.item in state["items"] and fact_review.ITEM.fullmatch(record["id"]+"/"+args.item),
+                    "fact_item_required")
+            event[fact_review.KEY] = fact_review.binding(dest, event, state["items"][args.item])
+            event["fact_scope"] = fact_review.scope_id(record, state["events"])
+            if not fact_review.validate_new(event, state):
+                return state
         event["candidate"] = digest(encoded(changes.task_delta(root, record)))
         if "controls" in record:
             from datetime import datetime, timezone
             event["time"] = datetime.now(timezone.utc).isoformat()
-        if args.outcome == "passed" and state["items"].get(args.item, {}).get("external"):
-            event["authority"] = authority(dest, record, state["items"], args.item)
     if args.command == "amend":
-        if args.replaces or args.defer:
-            require(args.decision, "scope_decision_required")
-            event["sha256"] = evidence(dest, args.decision)
-            if "intake" in record["route"]:
-                previous = state["items"][args.replaces or args.defer]["expected"]
-                weaker = (("保存" in previous or "重开" in previous) and "预览" in (args.accept or "")
-                          and "重开" not in args.accept)
-                event["scope_change"] = dict(old=previous, new=args.accept, reason=args.because,
-                    loss=args.loss or previous, successor=args.successor, responsible=event["owner"],
-                    approval_required=True, decision=event["decision"], weakening=weaker)
+        signals = [k for k in orchestration.SPECIALIST_SIGNALS if getattr(args, k, False)]
+        if getattr(args, "original", None) is not None or signals:
+            require("intake" in record["route"] and filled(args.original) and args.accept
+                    and not args.replaces and not args.defer, "original_required_for_split_addition")
+            event.update(original=args.original, signals=signals)
+        # 旧变更由 apply 原样回放。新变更只能从受信逐版核验入口生效。
+        require(not (args.replaces or args.defer), "scope_decision_required: " +
+                trace_scope.change_path(record, state))
         if args.level == "remote":
             event["external"] = True
-        if args.accept and routing.high_risk(args.accept):
-            event["high"] = True
-        if args.accept and re.search(r"推送|对外发布|线上发布|\bgit push\b", args.accept, re.I):
-            event["external"] = True
+        if args.accept:
+            event["finding_version"] = orchestration.FINDING_VERSION
+        for text in (args.accept, event.get("original")):
+            if not text:
+                continue
+            change = orchestration.intake(text)
+            if change["mode"] == "joint" or routing.high_risk(change["original"]):
+                event["high"] = True
+        event["external"] = amendment.external(args.accept, event.get("original"), event["external"])
+        if "original" in event:
+            # 重送匹配原输入。新判据不能把同一条旧外发重新登记成本地项。
+            for old in state["events"]:
+                if all(old.get(k) == v for k, v in event.items() if k not in ("previous", "external")):
+                    require(old["external"] or not event["external"],
+                            "external_intent_unclear: 旧项未要求外发，本轮检测到外发。"
+                            "暂停放行，请接手人核实原委托和授权，新增要求须注明不同轮次。")
+                    return state
+    if "sha256" in event and "verifier" in record:
+        name = event.get("evidence") or event["decision"]
+        event["executable"] = bool(safe(dest, name).stat().st_mode & 0o111)
+    if record.get("scope_version")==2:
+        if (not current_pages(record, state) and
+                ("revision" in event or trace_scope.current_scope(record, state["events"])["revision"])):
+            event["display_version"] = 1
+        trace_scope.stamp(root,record,event,state["events"])
+        if "revision" in event:
+            require(not event["verification"]["invalid"],
+                    "scope_source_unverified: 核验期间来源变化，请受信宿主重核后再同步")
+    if args.command == "record" and args.outcome == "passed":
+        target = state["items"].get(args.item, {})
+        if target.get("external"):
+            require(target["status"] not in ("replaced", "deferred"), "inactive_requirement: " + args.item)
+            event["authority"], event[action_proof.KEY] = action_proof.create(root, dest, record, target, event)
     apply(dest, record, state["items"], event, root)
+    if record.get("scope_version")==2:
+        pending = {k:v for k,v in state["items"].items() if v["status"] not in ("passed","deferred","replaced")}
+        if not pending and event["kind"] != "note" and not any(e.get("next_version") for e in state["events"]):
+            # 仅选用新提示格式。审查结果随候选和回执变化，不固化为事件结论。
+            event["next_version"] = 1
+        updated = dict(items=state["items"], events=state["events"]+[event],
+                       head=digest(encoded(event)), pending=pending)
+        return trace_scope.attach(dest,record,updated)
+    if record.get("origin_kind") == "manual":
+        require(event["kind"] != "amend" or not (event["replaces"] or event["defer"]), "manual_scope_change_requires_review")
+        events = state["events"] + [event]
+        return dict(items=state["items"], events=events, head=digest(encoded(event)),
+                    pending={k:v for k,v in state["items"].items() if v["status"] != "passed"})
+    # 旧计划没有范围事务，先让调用方完成关联核验，再按原格式落事件。
+    if fact_review.KEY in event or fact_review.index(state["events"]):
+        return dict(items=state["items"], events=state["events"]+[event], head=digest(encoded(event)),
+                    pending={k:v for k,v in state["items"].items()
+                             if v["status"] not in ("passed","deferred","replaced")})
+    return save_legacy(dest, record, event, len(state["events"]) + 1)
+
+
+def save_legacy(dest, record, event, number):
     folder = safe(dest, "events")
     folder.mkdir(exist_ok=True)
-    with (folder / f"{len(state['events']) + 1:06d}.json").open("xb") as out:
-        out.write(encoded(event))
+    path = folder / f"{number:06d}.json"
+    if action_proof.KEY in event:
+        # 同卷先写完再发布，目标编号已存在时不覆盖。临时文件不进入事件目录。
+        with tempfile.NamedTemporaryFile(dir=folder.parent) as out:
+            out.write(encoded(event))
+            out.flush()
+            os.fsync(out.fileno())
+            os.link(out.name, path)
+    else:
+        with path.open("xb") as out:
+            out.write(encoded(event))
     return read(dest, record)
 
 
 def validate_targets(root, dest, record, state, historical=False):
     # 历史只核收尾时所指提交，允许随后另有合规提交。验收前仍需匹配现场。
+    passes = {event["item"]: event for event in state["events"]
+              if event["kind"] == "record" and event["outcome"] == "passed"}
     for key, target in state["items"].items():
+        if target["status"] != "passed":
+            continue
+        if target["external"] and not historical:
+            require(action_proof.KEY in passes.get(key, {}),
+                    "action_proof_legacy_pass_requires_new_evidence: " + key)
         level = target["level"]
-        if target["status"] != "passed" or level not in ("index", "commit", "remote"):
+        if level not in ("index", "commit", "remote"):
             continue
         path = safe(dest, target["evidence"])
         baseline = record["baseline"]["head"]
         if level == "remote":
-            inventory.remote(None if historical else root, authority(dest, record, state["items"], key)["target"], path)
+            event = passes[key]
+            reference = (event["authority"] if action_proof.KEY in event
+                         else authority(dest, record, state["items"], key))
+            inventory.remote(None if historical else root, reference["target"], path)
             if historical:
                 changes.git(root, "merge-base", "--is-ancestor", load(path)["commit"], "HEAD")
         else:
@@ -306,12 +471,206 @@ def packet(record, state, report=None):
         # 仅审查未完成时允许交接。继承原条件，不继承已通过的结论。
         pending = {k:v for k,v in state["items"].items() if k.startswith(("R","P-"))
                    and v["status"] == "passed"}
+    extra = {}
+    if "boundary" in state:
+        b = state["boundary"]
+        doc = trace_scope.current_scope(record,state["events"])
+        if b["blockers"] and not doc.get("inline"):
+            pending.update({k:v for k,v in state["items"].items() if k.startswith(("R","P-"))})
+        extra = dict(intent=doc, boundary=b, trace_required=not doc.get("inline",False))
     require(pending, "no_pending_requirements")
-    return dict(version=1, id=record["id"], base=record["baseline"]["head"], state="doing",
+    return dict(version=2 if extra else 1, **extra, id=record["id"], base=record["baseline"]["head"], state="doing",
                 goal=record["goal"], original=digest(encoded(record)), head=state["head"],
                 pending=pending, external=record["route"]["external"] or any(
                     e.get("external") for e in state["events"]),
                 prior_evidence={e["evidence"]: e["sha256"] for e in state["events"] if "evidence" in e})
+
+
+def display(record, state, boundary):
+    """只读投影。原登记、事件、继承包和收尾判断均保持各自的语义。"""
+    view = trace_scope.current_requirements(record, state, boundary)
+    if view is None:
+        return None
+    doc = record["intent"]
+    reports, delays, failures = [], {}, []
+    for n, event in enumerate(state["events"], 1):
+        if "revision" in event:
+            updated = event["revision"]
+            change = updated.get("decision") or {}
+            if change.get("action") == "defer":
+                active = {a["id"] for a in updated["requirements"]}
+                delays[change["id"]] = [
+                    dict(id=a["id"], parent=a["parent_id"], expected=a["expected"],
+                         decision=change["id"], owner=change["owner"], successor=change["successor"],
+                         loss=change["loss"], event=n)
+                    for a in doc["requirements"] if a["id"] not in active]
+            elif change.get("action") in ("restore", "revoke"):
+                delays.pop(change["supersedes"], None)
+            doc = updated
+        if event["kind"] == "record":
+            reports.append(dict(event=n, revision=doc["revision"], item=event["item"],
+                                owner=event["owner"], outcome=event["outcome"], evidence=event["evidence"]))
+        elif event["kind"] == "trace":
+            for row in event["data"].get("observations", []):
+                if row["result"] in ("fail", "blocked"):
+                    failures.append(dict(event=n, revision=doc["revision"], item=row["assertion_id"],
+                                         owner=row["actor_id"], outcome=row["result"], evidence=row["evidence_ref"]))
+    results = boundary["results"]
+    invalid = boundary.get("projection_changed") or boundary["source_status"] != ["verified"]
+    view.update(
+        reading="按当前分项和阻断逐项核对。原目标、accept、requirements 与交接包保留原登记，"
+                "pending 仅列父项和专项。历史报告不证明新版通过。can_finish 只反映范围判定，仍须核对命令结果。",
+        historical_pages=not current_pages(record, state),
+        recheck_required=bool(invalid), blockers=boundary["blockers"],
+        waiting=[k for k, v in results.items() if v["status"] != "passed"],
+        details=results, pending_items=state["pending"], can_finish=boundary["can_finish"],
+        deferred_items=[v for group in delays.values() for v in group if v["id"] in view["deferred"]],
+        parent_reports=reports, failure_history=failures,
+        head=boundary["head"], decision_sha=boundary["decision_sha"])
+    if view["historical_pages"]:
+        view["reading"] += "旧页面仅供追溯，当前要求见本次读回。"
+    if invalid:
+        view["reading"] += "须重核授权、来源和候选，局部结果不能用于放行。"
+    return view
+
+
+def current_pages(record, state):
+    # 仅由新写入的原件选择排版。历史任务原样重放，读取本身不升级页面。
+    return state.get("display_version") == 1 or record.get("display_version") == 1 or any(
+        e.get("display_version") == 1 for e in state["events"])
+
+
+def delay_text(row):
+    return (f"{row['id']} 延期未交付 · {row['expected']} · 责任人 {row['owner']} · "
+            f"恢复条件 {row['successor']} · 影响 {row['loss']}")
+
+
+def record_origins(origins, items, before, number, event):
+    """沿实际重放记录专项产生的时点，不按新版分类器再次猜测旧原话。"""
+    if origins is None:
+        return
+    for key in set(routing.SPECIALISTS.values()) | {"review-heuristics"}:
+        if key not in items or items[key] is before.get(key):
+            continue
+        item = items[key]
+        origin = dict(event=number, kind=event["kind"], source=item["source"], owner=item["owner"])
+        if event["kind"] == "amend" and "original" in event:
+            new = set(item.get("origins", {})) - before.keys()
+            if new:
+                origin["items"] = sorted(new)
+        origins.setdefault(key, []).append(origin)
+
+
+def handoff_details(record, state, boundary, origins, facts=None):
+    sid = record["id"]
+    steps = {"pdi": "保留首败，核实原因并复验同例和对照",
+             "llm-artifact-evaluator": "核实模型原答和独立参照，记录实际评价结果",
+             "review-heuristics": "核对原承诺、反例和对照"}
+    entries = []
+    for key, item in state["pending"].items():
+        if key in steps:
+            entries.append(dict(item=key, source=item["source"], owner=item["owner"],
+                                status=item["status"], next=steps[key], origins=origins.get(key, [])))
+    result = dict(id=sid, resume="python3 .sge/sge.py resume --id " + sid,
+                  specialists=entries, blockers=boundary.get("blockers", []),
+                  fact_waiting=(facts or {}).get("waiting", []))
+    if state["events"] and state["events"][-1]["kind"] == "note":
+        result["note_owner"] = state["events"][-1]["owner"]
+        result["note_event"] = len(state["events"])
+    return result
+
+
+def no_packet(sid, view, details):
+    note = ("没有符合交接条件的普通条目，未生成交接包。请在原项目运行 "
+            + details["resume"] + " 核对当前要求。")
+    if details["specialists"]:
+        note += "以下专项保留在原号，未完成前不能收尾。"
+        for item in details["specialists"]:
+            label = {"pdi": "问题查因", "llm-artifact-evaluator": "模型产物评价",
+                     "review-heuristics": "审查反例"}[item["item"]]
+            note += label + "由 " + item["owner"] + " 继续，" + item["next"] + "。"
+    if details["fact_waiting"]:
+        note += "事实仍须回查并复验，见 " + "、".join(details["fact_waiting"]) + "。"
+    if "original_unknown" in details["blockers"]:
+        note += "原始委托仍待核实。"
+    if "note_owner" in details:
+        note += "另查原号接手说明，接手人为 " + details["note_owner"] + "。"
+    if view and view["deferred_items"]:
+        note += "延期不计入在途待办。"
+        note += "。".join(delay_text(row) for row in view["deferred_items"])
+        note += "。在办时可用 note 留下接手说明。满足恢复条件后由受信宿主核对恢复决定，逐版同步并重新核验。"
+    return note
+
+
+SCOPE_PREFIX = "按分项核对 · "
+
+
+def criteria(record, pointer_text):
+    # 同一行的备注由 verify_pages 按原件逐字复算。读取登记行无需提前执行证据核查。
+    if record.get("scope_version") == 2 and pointer_text.startswith(SCOPE_PREFIX):
+        return "现行分项、父项和专项逐项核对，详见进度页"
+    return board.criteria(record)
+
+
+def scope_status(record, state):
+    view = display(record, state, state["boundary"])
+    parts = [f"第 {view['revision']} 版 · {len(view['assertions'])} 项，待验 {len(view['waiting'])} 项，详见进度页"]
+    changed = (view["decision"] or {}).get("affected_ids", [])
+    parts.extend(k+" · "+v["expected"] for k, v in view["assertions"].items() if k in changed)
+    parts.extend(delay_text(row) for row in view["deferred_items"])
+    if view["recheck_required"]:
+        parts.append("来源或授权待重核，不能放行")
+    if record.get("origin_kind") == "manual":
+        parts.insert(0, "验收栏保留原人工登记")
+    return SCOPE_PREFIX + board.cell(" · ".join(parts))
+
+
+def current_lines(view):
+    clean = board.cell
+    labels = dict(missing="缺证待验", dependency="依赖未满足", independent_pending="独验待核",
+                  unresolved_failure="失败未解", stale="旧证失效", blocked="受阻", passed="分项满足")
+    lines = [f"## 当前要求 · 第 {view['revision']} 版", "",
+             f"活动分项 {len(view['assertions'])} 项，待验 {len(view['waiting'])} 项。"
+             "父项和专项另核，历史报告不证明新版通过。接手时用 resume 重核来源、授权和候选。", ""]
+    if view["recheck_required"]:
+        lines += ["**来源或候选须重核，以下局部结果不能用于放行。**", ""]
+    if view["blockers"]:
+        lines += ["阻断项 " + clean("、".join(view["blockers"])), ""]
+    for k, a in view["assertions"].items():
+        row = view["details"][k]
+        status = "、".join(labels[s] for s in row["reasons"] or [a["status"]])
+        if row.get("business") == "missing":
+            status += " · 业务未验"
+        if row.get("release") == "unknown":
+            status += " · 发布授权未核"
+        deps = " · 依赖 " + "、".join(a["depends_on"]) if a["depends_on"] else ""
+        lines += ["- " + clean(f"{k}（{a['parent']}） · {status} · {row['owner']} · {a['expected']}{deps}"),
+                  "  - " + clean(row["entry"]+" · 反例 "+row["negative"])]
+    if view["pending_items"]:
+        lines += ["", "### 父项与专项仍须处理", ""]
+        for key, v in view["pending_items"].items():
+            lines.append("- " + clean(f"{key} · {OUTCOME[v['status']]} · {v['owner']} · 原登记 {v['expected']}"))
+    if view["deferred_items"]:
+        lines += ["", "### 延期未交付", ""]
+        for row in view["deferred_items"]:
+            lines.append("- " + clean(delay_text(row)) + f" · [决定原件](events/{row['event']:06d}.json)")
+    decision = view["decision"]
+    if decision:
+        lines += ["", clean(f"本版决定 {decision['id']} · {decision['reason']} · 影响 {decision['loss']}")]
+    return lines
+
+
+def history_lines(view):
+    lines = ["## 历史报告与失败记录", "", "下列结果只反映记录当时的情况。换版不代表旧失败已通过复验。", ""]
+    if not view["parent_reports"] and not view["failure_history"]:
+        return []
+    for row in sorted(view["parent_reports"] + view["failure_history"], key=lambda r: r["event"]):
+        n = row["event"]
+        version = f"第 {row['revision']} 版" if row["revision"] else "分项同步前"
+        outcome = OUTCOME.get(row["outcome"], "失败")
+        lines.append(f"- [第 {n} 条](events/{n:06d}.json) · {version} · "
+                     + board.cell(row["item"]+" · "+row["owner"]+" · "+outcome) + " · " + link(row["evidence"]))
+    return lines
 
 
 def pointer(record, state, done):
@@ -324,28 +683,81 @@ def pointer(record, state, done):
         status += f" · 范围变更 {edits} 次，详见记录"
     if state["pending"]:
         status += " · 待办 " + "、".join(state["pending"])
-    if record["plan"].get("case_tracking"):
-        status += " · " + record["registration"]["row"][7]
+    if record.get("origin_kind") == "manual":
+        status += " · 人工接续"
+    elif record["plan"].get("case_tracking"):
+        status += (" · 首次登记 " if current_pages(record, state) else " · ") + record["registration"]["row"][7]
         if not done and any(v["status"] in ("failed","blocked") for v in state["pending"].values()):
             status += " · 有失败或受阻，查执行页"
-    return status + " <!-- " + state["head"] + " -->"
+    if "boundary" in state:
+        b=state["boundary"]
+        status = board.cell(trace_scope.summary(b))+" · "+status+" <!-- "+b["scope_root"]+" "+b["decision_sha"]+" -->"
+    if current_pages(record, state):
+        status = scope_status(record, state) + " · " + status
+    return status + fact_review.index(state["events"]) + " <!-- " + state["head"] + " -->"
 
 
-def handover(record, state):
+def next_cell(record,state,done):
+    if not done:
+        return board.cell(handover(record,state))
+    if current_pages(record, state) and state["boundary"]["deferred_ids"]:
+        return "延期未交付，按备注中的责任人和恢复条件跟进"
+    if "boundary" in state:
+        return board.cell(state["boundary"]["owner"]+" · 按需跟进")
+    return "按需跟进"
+
+
+def handover(record, state, *, live=False, assessment=None):
     prefix = ("对外动作先核对授权。" if any(v["external"] for v in state["pending"].values()) else "")
+    if current_pages(record, state):
+        b = state["boundary"]
+        prefix += "第 " + str(trace_scope.current_scope(record, state["events"])["revision"]) + " 版，先核进度页。"
+        if b["source_status"] != ["verified"]:
+            prefix += "重核来源和授权。"
     if state["events"] and state["events"][-1]["kind"] == "note":
         last = state["events"][-1]
         return prefix + last["owner"] + " · " + last["next"]
     if state["pending"]:
         if record["plan"].get("case_tracking"):
-            if not state["events"]:
+            if not state["events"] and record.get("origin_kind") != "manual":
                 return prefix + html.unescape(record["registration"]["row"][6])
             key, item = next(iter(state["pending"].items()))
             cases = item.get("unresolved_cases")
+            if current_pages(record, state) and not cases:
+                return prefix + item["owner"] + " 核对 " + key + " 与当前分项，原登记见目标页"
             return prefix + item["owner"] + (" 复验 "+key+" "+cases[0]["input"] if cases
                                              else " 核对 "+key+" "+item["expected"])
         return prefix + "核对 " + "、".join(state["pending"])
-    return "核对证据后执行 finish"
+    if state.get("boundary",{}).get("blockers"):
+        b=state["boundary"]
+        return prefix+b["owner"]+" · "+b["next"]
+    if not live and fact_review.index(state["events"]):
+        return prefix + "按原号 resume 核对事实更正、依赖和审查状态。"
+    if live or any(e.get("next_version") == 1 for e in state["events"]):
+        # 写入的页面与总览不假定审查仍有效。恢复和追加回复可使用当次完整判断。
+        review = (assessment or {}).get("review", {})
+        if review.get("status") == "pending":
+            kind = {"independent": "独立审查", "joint": "联合审查"}.get(review.get("mode"), "审查")
+            return prefix + kind + "待办，先送审或处理阻断意见，复核通过后再判断收尾。"
+        if review.get("status") != "clear":
+            prefix += "先用 resume 核对审查状态，有审查待办先送审。"
+        elif assessment.get("policy") == "冲突待定" or assessment.get("required_checks_pending"):
+            return prefix + "先核对审查规则和未完成的必需检查。"
+        if state.get("boundary", {}).get("deferred_ids"):
+            return prefix + "核对延期决定及允许局部收尾的依据，延期内容仍未交付。"
+        if review.get("status") != "clear":
+            return prefix + "再核对证据和收尾条件。"
+    return (prefix if current_pages(record, state) else "") + "核对证据后执行 finish"
+
+
+def live_next(record, state, boundary, saved, assessment=None):
+    """仅替换自动收尾提示。保留人工交接、真实阻断及已完成任务的原指引。"""
+    if (state["pending"] or state.get("boundary", {}).get("blockers")
+            or (state["events"] and state["events"][-1]["kind"] == "note")):
+        return saved
+    if boundary.get("projection_changed"):
+        return boundary["next"]
+    return handover(record, state, live=True, assessment=assessment)
 
 
 def link(name):
@@ -382,18 +794,28 @@ def pages(record, state, final=None):
     clean = board.cell
     plan = record["plan"]
     events, items = state["events"], state["items"]
-    expanded = (record["route"]["high"] or record["route"]["external"] or plan["stage"] or "legacy_start" in record or len(items) > 1 or plan["predecessor"]
+    view = display(record, state, state["boundary"]) if current_pages(record, state) else None
+    expanded = (view is not None or record["route"]["high"] or record["route"]["external"] or plan["stage"] or "legacy_start" in record or len(items) > 1 or plan["predecessor"]
                 or any(e["kind"] != "record" or e["outcome"] != "passed" for e in events))
     intro = [f"# {record['id']} · {clean(record['goal'])}", "",
              f"主线 {clean(record['track'])} · 阶段 {clean(plan['stage'] or '单项任务')} · "
              f"实施 {clean(record['builder'])} · [登记](../../Sessions.md) · [跨任务决定](../../Decisions.md)"]
-    if plan.get("case_tracking"):
+    if "boundary" in state:
+        b=state["boundary"]
+        intro += ["",clean(trace_scope.summary(b)), "", "缺口 "+clean("、".join(b["blockers"]) or "另核原准入条件"),
+                  "", "判断 "+b["decision_sha"]]
+    if record.get("origin_kind") == "manual":
+        intro = [line.replace("../../", "../../../") for line in intro]
+        intro += ["", "原开工时间未知。接续时间 "+clean(record["continued_at"])+" · [原登记](../README.md) · [接续原件](accession.json)"]
+    elif plan.get("case_tracking"):
         row = record["registration"]["row"]
         intro += ["", "首次登记范围及依赖 · "+row[7], "", "登记首步见本页末尾的首次登记。",
                   "", "仅按所列证据判断。外部操作、业务批准和独立复核须分别查证。"]
     if "legacy_start" in record:
         intro[-1] = intro[-1].replace("../../", "../../../")
     goal = ["## 目标和验收条件", "", "[开工原件](start.json) · " + clean(record["accept"])]
+    if record.get("origin_kind") == "manual":
+        goal[2] = "[接续原件](accession.json) · "+clean(record["accept"])
     if "legacy_start" in record:
         goal += ["", "沿用[旧登记](../start.json)与[旧记录](../README.md)，原签署不覆盖本次接续。"]
     if record.get("upgrade_head"):
@@ -404,8 +826,13 @@ def pages(record, state, final=None):
     for key, v in items.items():
         goal += ["", f"**{key}** · {OUTCOME[v['status']]} · {LABEL[v['level']]} · {clean(v['owner'])} · {clean(v['source'])}",
                  "", clean(v["expected"]), "", "反例或限制为 " + clean(v["counterexample"] or "待补")]
+        if "original" in v:
+            goal += ["", "本轮原话 " + clean(v["original"]), "",
+                     "关联专项 " + ("、".join(v["specialists"]) or "未增选")]
+        if v.get("origins"):
+            goal += ["", "对应业务项 " + "、".join(v["origins"])]
     execution = ["## 实际执行、失败与复验", "",
-                 "开工基线 `" + (record["baseline"]["head"] or "未建立") + "`。下列动作来自任务规则。"]
+                 ("接续基线 `" if record.get("origin_kind") == "manual" else "开工基线 `") + (record["baseline"]["head"] or "未建立") + "`。下列动作来自任务规则。"]
     for key, action in sorted(record["route"]["actions"].items()):
         execution += ["", f"- `{key}` {clean(action)}"]
     execution += ["", "### 技能和已核对的动作", ""]
@@ -421,10 +848,16 @@ def pages(record, state, final=None):
     failures = {}
     for n, e in enumerate(events, 1):
         title = f"[第 {n} 条](events/{n:06d}.json) · {clean(e['owner'])} · "
-        if e["kind"] == "observe":
+        if e["kind"] == "trace":
+            text = "按原件核对范围与逐项观察，详见本次事件"
+        elif e["kind"] == "observe":
             text = "重判断据 " + link(e["evidence"]) + " · " + clean(e["payload"]["kind"])
         elif e["kind"] == "note":
             text = "交接 " + clean(e["next"])
+        elif e["kind"] == "reclassify":
+            text = ("分类更正 " + clean(e["original_classification"]) + " → 可恢复的本地清理"
+                    + " · 决定 " + clean(e["decision"]) + " · 复核 " + clean(e["reviewer"])
+                    + " · " + clean(e["reason"]) + " · 核对文件 " + str(e["files"]))
         elif e["kind"] == "amend":
             text = ("变更 " + clean(e["source"]) + " · " + clean(e["because"]) + " · "
                     + clean(e["accept"] or ("延期 " + e["defer"])))
@@ -443,12 +876,34 @@ def pages(record, state, final=None):
                     text += " · 复验对应 " + "、".join(f"[第 {i} 条](events/{i:06d}.json)"
                                                      for i in failures.pop(case))
         execution += ["", "- " + title + text]
+    if "boundary" in state:
+        doc=trace_scope.current_scope(record,events)
+        if view:
+            goal[0] = "## 原登记与父项记录 · 历史留查"
+            goal += ["", "## 当前来源与分项对应"]
+        for seg in doc.get("segments",[]):
+            goal += ["", clean(seg["id"]+" · "+seg["source_id"]+" · "+seg["locator"]+" · "+
+                               seg["disposition"]+" · "+seg["reason"]+" · "+"、".join(seg["assertion_ids"]))]
+        if not view:
+            for a in doc.get("requirements", []):
+                goal += ["",clean(a["id"]+" · "+a["scenario"]+" · "+a["expected"]+" · 反例 "+a["negative"])]
+        for key,v in b["evidence_index"].items():
+            if isinstance(v,list):
+                execution += ["",clean(key+" · "+v[0]+" · "+v[3])+" · "+link(v[1])+" · "+clean(v[2])]
     if not events:
         execution += ["", "尚无执行证据。"]
     end = ["## 收尾与结论边界" if final else "## 阶段小结 · 尚未关单", ""]
-    for key, v in items.items():
-        end += [f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])}"
-                + (" · " + link(v["evidence"]) if "evidence" in v else "")]
+    if "boundary" in state:
+        end += [clean(trace_scope.summary(b)), "", "判断 "+b["decision_sha"],""]
+        if view:
+            end += current_lines(view) + [""] + history_lines(view)
+        else:
+            for key,v in b["results"].items():
+                end.append("- "+clean(key+" · "+v.get("status",v.get("task"))))
+    if not view:
+        for key, v in items.items():
+            end += [f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])}"
+                    + (" · " + link(v["evidence"]) if "evidence" in v else "")]
     if final:
         end += ["", f"按证据收尾 · [收尾原件](completion.json) · 知识源 `{final['kb']}`。",
                 "", "仅覆盖列出的结果。此处不声明独立验收或业务批准。"]
@@ -463,10 +918,18 @@ def pages(record, state, final=None):
             for check in final["assessment"]["checks"]:
                 end += ["", clean(check["id"]) + " · " + clean(check["reason"])]
     if expanded:
-        intro += ["", "## 当前要求", ""]
-        for key, v in items.items():
-            if v["status"] != "replaced":
-                intro.append(f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])} · {clean(v['expected'])}")
+        if view:
+            intro[0] = f"# {record['id']} · 原目标 {clean(record['goal'])}"
+            current = current_lines(view)
+            history = history_lines(view)
+            intro += [""] + current + [""] + history
+            goal = current + [""] + goal
+            execution = current + [""] + history + [""] + execution
+        else:
+            intro += ["", "## 当前要求", ""]
+            for key, v in items.items():
+                if v["status"] != "replaced":
+                    intro.append(f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])} · {clean(v['expected'])}")
         if any(v["status"] == "replaced" for v in items.values()):
             intro += ["", "已替换的原要求见目标页，变更理由及决定见执行页。"]
         intro += ["", "[目标和要求](Goal.md) · [实际执行和证据](Execution.md) · [阶段小结与收尾](Closeout.md)",

@@ -1,9 +1,14 @@
-"""仅为历史验签构造隔离的 v0.4 原件。日常任务没有密钥、签署代理或审核步骤。"""
+"""历史只读回归。仅替换 OpenSSH 进程返回值，固定标记没有签名效力。"""
 import hashlib
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import test_lifecycle as fixture
 
 TASK = ("--id", "S-001")
@@ -21,10 +26,52 @@ class History(unittest.TestCase):
     setUp = fixture.Lifecycle.setUp
     cli = fixture.Lifecycle.cli
     commit = fixture.Lifecycle.commit
-    run_cmd = fixture.Lifecycle.run_cmd
     capture = fixture.Lifecycle.capture
 
-    def legacy(self, service=False, done=True, alias=False):
+    def run_cmd(self, *args):
+        # 历史夹具只需要本地 Git 初始化与提交，不接受外部签署工具。
+        self.assertEqual(args[0], "git")
+        return fixture.Lifecycle.run_cmd(self, *args)
+
+    def remember(self, path, principal):
+        # 旧任务的 Git 起点每次不同。冻结输入字节，后续不得从待验文件重建预期。
+        sig = path.with_suffix(".json.sig")
+        marker = b"fixture only: " + path.name.encode()
+        sig.write_bytes(marker)
+        self.expected[sig] = (path.read_bytes(), marker, principal)
+
+    def replay(self, argv, *, input, capture_output, timeout):
+        # 只接受完整的只读调用。名单、角色、原文或标记有一项不符就拒绝。
+        sig = Path(argv[-1])
+        data, marker, principal = self.expected[sig]
+        role = "SGE_BUILDERS" if principal == "developer" else "SGE_REVIEWERS"
+        roster = self.folder / role
+        self.assertEqual(argv, ["ssh-keygen", "-Y", "verify", "-f", str(roster),
+                                "-I", principal, "-n", "bm-sge", "-s", str(sig)])
+        ok = (input == data and sig.read_bytes() == marker
+              and roster.read_text() == principal)
+        fingerprint = b"SHA256:Builder" if self.alias or role == "SGE_BUILDERS" else b"SHA256:Peer"
+        self.calls.append(sig.name)
+        return subprocess.CompletedProcess(argv, 0 if ok else 1, fingerprint if ok else b"", b"")
+
+    def history(self, *args, fail=None):
+        with patch.object(sys, "path", [str(fixture.ROOT / ".sge"), *sys.path]):
+            import sge
+            from tools import signing
+        parsed = sge.parser().parse_args(["--project", str(self.root), "verify-history", *TASK, *args])
+        self.calls = []
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(signing, "subprocess", SimpleNamespace(run=self.replay)):
+            if fail:
+                with self.assertRaisesRegex(ValueError, fail):
+                    sge.main(parsed)
+                return
+            result = sge.main(parsed)
+        self.assertIn("start.json.sig", self.calls)
+        self.assertFalse(result["may_publish"])
+        return result
+
+    def archive(self, service=False, done=True, alias=False):
         config = self.root / ".sge/project.json"
         config.write_bytes(encoded(dict(json.loads(config.read_bytes()),
                                         review_mode="service" if service else "manual")))
@@ -54,15 +101,13 @@ class History(unittest.TestCase):
         table.write_text("\n".join(rows) + "\n")
         (batch / "README.md").write_text("原任务说明")
         self.ev.write_text("output rows: 1,2")
-        keys = []
+        self.expected = {}
+        self.alias = alias
         for who, env in (("developer", "SGE_BUILDERS"), ("peer", "SGE_REVIEWERS")):
-            key = self.folder / who
-            self.run_cmd("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
-            keys.append(keys[0] if alias and keys else key)
             roster = self.folder / env
-            roster.write_text(who + " " + keys[-1].with_suffix(".pub").read_text())
+            roster.write_text(who)
             self.env[env] = str(roster)
-        self.run_cmd("ssh-keygen", "-Y", "sign", "-n", "bm-sge", "-f", keys[0], start)
+        self.remember(start, "developer")
         if done:
             final = dict(version=1, task="S-001", start=sha(start.read_bytes()), phase="final",
                          reviewer="peer", reason="checked actual rows", verdict="accepted", candidate={},
@@ -74,49 +119,51 @@ class History(unittest.TestCase):
                 (batch / "final.request.json").write_bytes(raw)
                 final.update(request_id="a"*32, previous={}, request_sha256=sha(raw))
             (batch / "final.json").write_bytes(encoded(final))
-            self.run_cmd("ssh-keygen", "-Y", "sign", "-n", "bm-sge", "-f", keys[1], batch / "final.json")
+            self.remember(batch / "final.json", "peer")
         self.commit()
         return batch
 
     def test_history_only(self):
-        batch = self.legacy()
+        batch = self.archive()
         before = {p.name: p.read_bytes() for p in batch.iterdir()}
-        self.assertEqual(self.cli("verify-history", *TASK)["status"], "historical_signature_verified")
+        self.assertEqual(self.history()["status"], "historical_signature_verified")
+        self.assertIn("final.json.sig", self.calls)
         self.assertEqual(before, {p.name: p.read_bytes() for p in batch.iterdir()})
         self.ev.write_text("new content")
-        self.cli("verify-history", *TASK, fail="evidence_drift")
+        self.history(fail="evidence_drift")
         self.cli("check", fail="legacy_history_changed")
 
     def test_service_history_cannot_be_replaced(self):
-        batch = self.legacy(service=True)
-        self.cli("verify-history", *TASK)
+        batch = self.archive(service=True)
+        self.history()
         path = batch / "final.request.json"
         path.write_bytes(path.read_bytes() + b" ")
-        self.cli("verify-history", *TASK, fail="review_request_changed")
+        self.history(fail="review_request_changed")
 
     def test_signed_negative_feedback_is_read_only(self):
-        batch = self.legacy(service=True)
-        command = ("verify-history", *TASK, "--phase", "feedback")
-        self.cli(*command, fail="missing_historical_feedback")
+        batch = self.archive(service=True)
+        command = ("--phase", "feedback")
+        self.history(*command, fail="missing_historical_feedback")
         folder = batch / "feedback"
         folder.mkdir()
         raw = (batch / "final.request.json").read_bytes()
         path = folder / ("final-" + sha(raw) + ".json")
         path.write_bytes(encoded(dict(request=json.loads(raw), decision="insufficient",
                                       reason="missing empty case")))
-        self.run_cmd("ssh-keygen", "-Y", "sign", "-n", "bm-sge", "-f", self.folder / "peer", path)
-        result = self.cli(*command)
+        self.remember(path, "peer")
+        result = self.history(*command)
         self.assertEqual(result["feedback"]["final"], {sha(raw): sha(path.read_bytes())})
+        self.assertIn(path.name + ".sig", self.calls)
         self.assertFalse(result["may_publish"])
         path.write_bytes(path.read_bytes() + b" ")
-        self.cli(*command, fail="untrusted_review_signature")
+        self.history(*command, fail="untrusted_review_signature")
 
     def test_same_key_is_not_an_independent_historical_signature(self):
-        self.legacy(alias=True)
-        self.cli("verify-history", *TASK, fail="self_review_key_alias")
+        self.archive(alias=True)
+        self.history(fail="self_review_key_alias")
 
     def test_missing_rosters_do_not_block_work(self):
-        self.legacy(service=True)
+        self.archive(service=True)
         self.env.pop("SGE_BUILDERS")
         self.env.pop("SGE_REVIEWERS")
         self.env["SGE_SIGNING_CONFIG"] = "/missing"
@@ -134,7 +181,7 @@ class History(unittest.TestCase):
         self.cli("check", "--ci", "--base", "HEAD~1")
 
     def test_existing_open_service_task_continues_without_keys(self):
-        batch = self.legacy(service=True, done=False)
+        batch = self.archive(service=True, done=False)
         before = {p.name: p.read_bytes() for p in batch.iterdir()}
         roster = self.env.pop("SGE_BUILDERS")
         self.env.pop("SGE_REVIEWERS")
@@ -148,8 +195,31 @@ class History(unittest.TestCase):
         self.cli("check")
         self.assertEqual({p.name: p.read_bytes() for p in batch.iterdir() if p.is_file()}, before)
         self.env["SGE_BUILDERS"] = roster
-        self.cli("verify-history", *TASK, "--phase", "start")
-        self.cli("verify-history", *TASK, fail="pending_final_review")
+        self.history("--phase", "start")
+        self.history(fail="pending_final_review")
+
+    def test_untrusted_roster_and_wrong_input(self):
+        batch = self.archive()
+        roster = Path(self.env["SGE_REVIEWERS"])
+        roster.write_text("unexpected")
+        self.history(fail="untrusted_review_signature")
+        self.env["SGE_REVIEWERS"] = str(batch / "README.md")
+        self.history(fail="untrusted_reviewers")
+        self.env["SGE_REVIEWERS"] = str(roster)
+        roster.write_text("peer")
+        path = batch / "start.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        self.history("--phase", "start", fail="untrusted_review_signature")
+
+    def test_missing_or_damaged_material(self):
+        batch = self.archive()
+        sig = batch / "final.json.sig"
+        sig.write_bytes(b"damaged")
+        self.history(fail="untrusted_review_signature")
+        sig.unlink()
+        self.history(fail="pending_signature")
+        (batch / "start.json.sig").unlink()
+        self.cli("verify-history", *TASK, "--phase", "start", fail="pending_signature")
 
     def test_removed_commands(self):
         for name in ("prepare", "admit", "feedback", "review-card"):
@@ -158,7 +228,7 @@ class History(unittest.TestCase):
             self.assertEqual(p.returncode, 2)
 
     def test_separately_committed_upgrade_does_not_absorb_product_diff(self):
-        self.legacy(done=False)
+        self.archive(done=False)
         config = self.root / ".sge/project.json"
         config.write_bytes(encoded(dict(json.loads(config.read_bytes()), version="0.5.1")))
         (self.root / "AGENTS.md").write_text("updated tooling")

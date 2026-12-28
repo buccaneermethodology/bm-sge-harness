@@ -158,7 +158,8 @@ class CreatorTests(unittest.TestCase):
         (self.src / "Update.command").chmod(0o755)
         self.seal()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GH_"))}
-        self.env.update(HOME=str(self.base), GIT_CONFIG_NOSYSTEM="1")
+        self.env.update(HOME=str(self.base), XDG_CONFIG_HOME=str(self.base / "config"),
+                        GIT_CONFIG_NOSYSTEM="1")
         if os.name == "posix":
             # 真实本地 Git。所有会接触网络的子命令都在替身内终止。
             self.env["REAL_GIT"] = shutil.which("git")

@@ -169,6 +169,7 @@ def inspect(root, source, shared, args):
     pin = verify(root,dist,manifest,args.receipt) if args.receipt else None
     require(head==changes.head(root) and snapshot(root)==current and snapshot(dist)==published,
             "review_inputs_changed")
-    return dict(manifest=manifest, binding=digest(encoded(manifest)), receipt=pin,
+    return dict(reading="清单保留登记与父项待办。逐项 resume 核对当前分项、未交付和阻断。",
+                manifest=manifest, binding=digest(encoded(manifest)), receipt=pin,
                 status="scope_reviewed" if pin else "pending_independent_review",
                 tasks_closed=False, may_publish=False)

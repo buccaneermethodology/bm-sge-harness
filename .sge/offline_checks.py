@@ -1,0 +1,104 @@
+"""Run only named offline checks on a trusted template. No test discovery."""
+from pathlib import Path
+import sys
+import os
+import hashlib
+import json
+import unittest
+from tempfile import TemporaryDirectory
+from datetime import datetime, timezone
+from unittest.mock import patch
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def guard(event, args):
+    if event.startswith(('socket.', 'os.exec', 'os.spawn')) or event in {
+        'subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.fork'
+    }:
+        raise PermissionError('offline policy: ' + event)
+
+
+def main():
+    if not sys.flags.isolated or not sys.dont_write_bytecode or sys.flags.optimize:
+        raise SystemExit('Use python3 -I -B .sge/offline_checks.py')
+    if os.environ.get('BM_SGE_TEST_NETWORK'):
+        raise SystemExit('Network tests are disabled')
+    sys.addaudithook(guard)
+    sys.path.insert(0, str(ROOT / '.sge'))
+    from tools import signing, orchestration, amendment, skills
+
+    class Checks(unittest.TestCase):
+        def test_policy(self):
+            for event in ('socket.connect', 'os.system', 'subprocess.Popen'):
+                with self.assertRaises(PermissionError):
+                    sys.audit(event)
+            workflow = (ROOT / '.github/workflows/template-tests.yml').read_text()
+            self.assertIn('python3 -I -B .sge/offline_checks.py', workflow)
+            for token in ('discover', 'pytest', 'BM_SGE_TEST_NETWORK'):
+                self.assertNotIn(token, workflow)
+
+        def test_integrity(self):
+            files = json.loads((ROOT / '.sge/template-files.json').read_text())
+            sums = json.loads((ROOT / '.sge/template-sha256.json').read_text())
+            self.assertEqual(sorted(files), sorted([*sums, '.sge/template-sha256.json']))
+            for path, digest in sums.items():
+                self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), digest, path)
+            self.assertEqual(set(skills._read_lock(ROOT)), set(skills.BUNDLED))
+
+        def test_history(self):
+            with TemporaryDirectory() as d:
+                root = Path(d) / 'project'
+                root.mkdir()
+                sig = root / 'record.sig'
+                allowed = Path(d) / 'allowed'
+                allowed.write_text('fixture')
+                def verify(cmd, **kwargs):
+                    self.assertEqual(cmd, ['ssh-keygen', '-Y', 'verify', '-f', str(allowed.resolve()),
+                                           '-I', 'reader', '-n', 'bm-sge', '-s', str(sig)])
+                    ok = kwargs['input'] == b'original' and sig.read_bytes() == b'fixture'
+                    return SimpleNamespace(returncode=int(not ok), stdout=b'SHA256:example', stderr=b'')
+                with patch.dict(os.environ, {'TEST_ROSTER': str(allowed)}), patch.object(
+                        signing.subprocess, 'run', side_effect=verify) as mock:
+                    def check(data):
+                        return signing.verify_bytes(root, data, sig, 'reader', 'TEST_ROSTER')
+                    with self.assertRaisesRegex(ValueError, 'pending_signature'):
+                        check(b'original')
+                    mock.assert_not_called()
+                    sig.write_bytes(b'fixture')
+                    self.assertEqual(check(b'original'), b'SHA256:example')
+                    with self.assertRaisesRegex(ValueError, 'untrusted_review_signature'):
+                        check(b'changed')
+                    sig.write_bytes(b'bad')
+                    with self.assertRaises(ValueError):
+                        check(b'original')
+                    allowed.unlink()
+                    with self.assertRaisesRegex(ValueError, 'untrusted_reviewers'):
+                        check(b'original')
+
+        def test_authority(self):
+            now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+            action = dict(project='alpha', target='example', operation='push',
+                          data='docs', currency='USD', cost=0)
+            grant = dict(action, verified=True, revoked=False, remaining=0, source='decision',
+                         recovery='rollback', start='2026-01-01T00:00:00+00:00',
+                         expires='2026-01-03T00:00:00+00:00')
+            self.assertEqual(orchestration.authority(action, grant, now), 'pass')
+            for delta in (dict(verified=False), dict(revoked=True), dict(expires=now.isoformat()),
+                          dict(target='other'), dict(operation='publish'), dict(data='private'),
+                          dict(source=''), dict(project='beta')):
+                self.assertNotEqual(orchestration.authority(action, dict(grant, **delta), now), 'pass')
+
+        def test_intent(self):
+            self.assertTrue(amendment.external('推送到乙', '', False))
+            self.assertFalse(amendment.external('修改本地草稿', '', False))
+            self.assertTrue(amendment.external('修改本地草稿', '', True))
+
+    suite = unittest.TestSuite(Checks('test_' + n) for n in
+                               ('policy', 'integrity', 'history', 'authority', 'intent'))
+    return int(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
+
+
+if __name__ == '__main__':
+    sys.exit(main())

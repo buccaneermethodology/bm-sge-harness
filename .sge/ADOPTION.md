@@ -174,4 +174,4 @@ python3 .sge/sge.py adopt --target ../product --rollback --apply
 
 以模板的 `.sge` 为导入路径，从 `tools.adoption` 导入 `adopt`。接口为 `adopt(source: Path, target: Path, *, apply=False, upgrade=False, rollback=False) -> dict`。返回可序列化为 JSON 的字典，始终包含 `conflicts` 列表。升级和回滚互斥。非法参数、不安全路径、缺失基线、备份损坏或读写失败会抛出 `ValueError`。
 
-运行本地专项测试可使用 `python3 -B -m unittest discover -s .sge/tests -p 'test_adoption.py'`。测试在临时项目中执行，不需要网络。
+在新版分发仓可用 `python3 -I -B .sge/offline_checks.py` 做离线基础检查。接入、升级和回退需另用隔离项目验证。

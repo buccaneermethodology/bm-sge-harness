@@ -69,7 +69,7 @@ class Dashboard(unittest.TestCase):
         good = table.read_text()
         table.write_text(good.replace("| doing |","| todo |"))
         self.cli("check",fail="execution_in_plan")
-        self.assertIn("S-001",self.cli("overview")["errors"])
+        self.assertIn("S-001",self.cli("overview",fail="errors")["errors"])
         self.assertEqual(self.cli("resume","--id","S-002")["state"],"todo")
         table.write_text(good)
         (self.ev.parent/"start.json").unlink()

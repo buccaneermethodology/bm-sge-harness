@@ -19,9 +19,12 @@ class Lifecycle(unittest.TestCase):
         self.folder = Path(t.name).resolve()
         self.root = self.folder / "shop"
         shutil.copytree(ROOT, self.root, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        self.env = os.environ.copy()
+        # 临时仓不继承个人提交签名、推送签名、钩子或外部仓库位置。
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         self.env.pop("CI", None)
-        for name in ("SGE_BUILDERS", "SGE_REVIEWERS", "SGE_SIGNING_CONFIG"):
+        for name in ("SGE_BUILDERS", "SGE_REVIEWERS", "SGE_SIGNING_CONFIG",
+                     "SSH_AUTH_SOCK", "SSH_AGENT_PID"):
             self.env.pop(name, None)
         self.run_cmd("git", "init", "-q")
         self.commit()

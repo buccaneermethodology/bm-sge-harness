@@ -11,9 +11,11 @@ from tools import adoption as ad
 
 
 def git(root, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     return subprocess.check_output(["git", "--no-optional-locks", "-c", "user.name=Tester",
                                     "-c", "user.email=t@example.invalid", *args], cwd=root,
-                                   env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+                                   env=env)
 
 
 def product(root):

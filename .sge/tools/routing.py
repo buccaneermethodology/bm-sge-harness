@@ -59,7 +59,7 @@ def classify(project, skills, facts):
     return result
 
 
-def risk_text(goal):
+def original_risk_text(goal):
     """Ignore a narrow prohibition on changing permissions, never other risk facts."""
     # Retain the original request in the record. Unknown forms stay conservative.
     negative = re.compile(
@@ -72,19 +72,34 @@ def risk_text(goal):
     return negative.sub(" ", goal)
 
 
+def risk_text(goal):
+    # 只消去完整的维持原状说明。其他分句、显式标记和受保护路径仍独立核对。
+    unchanged = re.compile(
+        r"(^|[。；;，,、\n])\s*(?:请)?(?:(?:保持|维持)?(?:原有?|现有|已有)?(?:授权|权限)(?:范围)?"
+        r"(?:保持|维持)?不变|不(?:改变|变更|调整|更改)(?:原有?|现有|已有)?(?:授权|权限)(?:范围)?)"
+        r"(?=\s*(?:$|[。；;，,、\n]|仅|只|但|并))")
+    return unchanged.sub(r"\1 ", original_risk_text(goal))
+
+
 def high_risk(goal):
     return bool(re.search(
         r"退款|权限|身份|支付|授权|验收标准|状态转换|refund|permission|authenticat|payment|authorization|state transition",
         risk_text(goal), re.I))
 
 
-def route(project, source, skills, work, goal="", high=False, external=False, extra=None, signals=(), criteria=()):
+def route(project, source, skills, work, goal="", high=False, external=False, extra=None, signals=(), criteria=(),
+          inherited=()):
     policy = load(source / ".sge/routing.json")
     table = policy["work"]
     intent = orchestration.intake(goal)
     facts = intent["facts"]
     for criterion in criteria:
         facts.update({k:True for k,v in orchestration.intake(criterion)["facts"].items() if v})
+    # 按接收端判据逐项核对交接原文。只补本地专项，不复用发送方的选择、权限或通过结论。
+    for text in inherited:
+        observed = orchestration.intake(text)["facts"]
+        for key in ("finding", "generated_artifact"):
+            facts[key] |= observed[key]
     if criteria and orchestration.reusable("，".join([intent["original"], *criteria])):
         facts["reuse"] = True
     intent["mode"] = orchestration.semantic_review.decision(facts)
@@ -106,7 +121,10 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     if extra is not None:
         classify(project, skills, extra)
     extra = extra or {}
-    external = bool(external or "external" in kinds or extra.get("external_release"))
+    delegate = facts["delegated_topology_required"] or extra.get("delegated_topology_required", False)
+    facts["delegated_topology_required"] = delegate
+    external = bool(external or facts["external"] or "external" in kinds or extra.get("external_release"))
+    facts["external"] = external
     high = bool(
         high
         or "high" in kinds
@@ -118,6 +136,7 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     )
     deep = bool(
         kinds - {"read", "light"}
+        or delegate
         or high
         or external
         or any(extra.get(k) for k in KEYS - {"read_only"})
@@ -134,6 +153,7 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
         read_only=readonly,
         external_release=external,
         tracked_work=deep,
+        delegated_topology_required=delegate,
         runtime_or_schema_change=bool({"implementation", "repair", "import_tree"} & set(work)),
         persistent_state_change="knowledge" in work,
         acceptance_gate_change="policy" in work,
@@ -158,6 +178,8 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     intent["mode"] = orchestration.semantic_review.decision(intent["facts"])
     required.extend(table[k]["skill"] for k in SPECIALISTS if k in work)
     require(set(required) <= skills.keys(), "missing_required_skill")
+    step = ("先核对主线与主表，已有任务 resume，缺项 register 后读回，获准才 start --id。批次见 .sge/DASHBOARD.md"
+            if register else "answer" if readonly else "mechanical check")
     return dict(
         work=sorted(set(work)),
         signals=signals, intake=intent,
@@ -170,7 +192,7 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
         classification=result["classification"],
         skills=required,
         optional_unavailable=[],  # 兼容旧版输出格式。缺失的随附技能会在解析阶段阻断。
-        next=("先核对主线与主表，已有任务 resume，缺项 register 后读回，获准才 start --id。批次见 .sge/DASHBOARD.md" if register else "answer" if readonly else "mechanical check"),
+        next=orchestration.guided(step, intent["facts"], "evaluation" in work),
     )
 
 

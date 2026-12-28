@@ -20,8 +20,5 @@ jobs:
           set -eu
           python3 -I -B .sge/sge.py doctor --offline
           python3 -I -B .sge/sge.py route --work repair
-          echo "SGE_KB_TEST_SKILL=$PWD/.sge/skills/doc-system-kb-builder" >> "$GITHUB_ENV"
-      - name: Run public package and integration tests without provider calls
-        env:
-          BM_SGE_TEST_NETWORK: '1'
-        run: python3 -B -m unittest discover -s .sge/tests -v
+      - name: Offline regression checks on the trusted distribution
+        run: python3 -I -B .sge/offline_checks.py

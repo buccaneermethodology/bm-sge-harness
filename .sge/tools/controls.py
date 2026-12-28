@@ -119,7 +119,7 @@ def process(root, rec, current, request):
     return dict(head=result["head"], may_publish=False) if request is None else result
 
 
-def evaluate(root, rec, current, name):
+def evaluate(root, rec, current, name, *, closing=None):
     base, modules = read(root, rec)
     spec = modules[name]
     revision = current["revision"]
@@ -139,7 +139,8 @@ def evaluate(root, rec, current, name):
         result = evidence_checks.evaluate(ctx)
     elif name == "reader":
         receipts = original(base, "reader-receipts.json") if (base/"reader-receipts.json").exists() else {}
-        result = reader_checks.evaluate(dict(spec,receipts=receipts),root=safe(root,spec["directory"]))
+        result = reader_checks.evaluate(dict(spec, receipts=receipts),
+                                        root=safe(root, spec["directory"]), project=root)
     else:
         require(name == "handoff", "unknown_module")
         packet = original(base,"packet.json")
@@ -148,7 +149,7 @@ def evaluate(root, rec, current, name):
         receipt = original(base,"received.json")
         require(receipt["actor"] == spec["receiver"] and receipt["binding"] == rec["controls"]["binding"],
                 "receiver_mismatch")
-        result = candidate_audit.evaluate(dict(ctx,receipt=receipt["receipt"]),root=root)
+        result = candidate_audit.evaluate(dict(ctx,receipt=receipt["receipt"]),root=root,closing=closing)
     for row in result["checks"]:
         if row["status"] == "pass":
             row["evidence"] = [rec["controls"]["binding"], *row["evidence"]]
@@ -170,8 +171,8 @@ def receive(root, rec, actor):
     return dict(received=True, independent=False, may_publish=False)
 
 
-def adapters(root, rec, current):
-    return {n:lambda _, name=n: evaluate(root,rec,current,name)
+def adapters(root, rec, current, *, closing=None):
+    return {n:lambda _, name=n: evaluate(root,rec,current,name,closing=closing)
             for n in rec.get("controls",{}).get("modules",[])}
 
 

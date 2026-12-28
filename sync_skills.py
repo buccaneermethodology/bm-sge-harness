@@ -28,11 +28,11 @@ METADATA = (
 BACKUP = ".git/bm-sge-sync"
 
 
-def _query(pins, names, rows):
+def _query(pins, names, rows, version=None):
     """单项查询出错时仍报告其他结果。下载阶段只使用本轮已解析的提交。"""
     updates = {}
     with ThreadPoolExecutor(max_workers=3) as pool:
-        pending = {name: pool.submit(latest._release, pins[name]) for name in names}
+        pending = {name: pool.submit(latest._release, pins[name], version) if version else pool.submit(latest._release, pins[name]) for name in names}
         for name, request in pending.items():
             pin = pins[name]
             row = dict(name=name, repo=pin["repo"], locked=pin["tag"], commit=pin["commit"])
@@ -58,7 +58,7 @@ def _clean(root):
             "模板存在本地改动，请先保全并单独审查")
     create.verify_source(root, names, source=root)
     skills.resolve(root, offline=True)
-    return create.git(root, "rev-parse", "HEAD"), names
+    return create.git(root, "rev-parse", "HEAD").decode("ascii").strip(), names, _target(root)
 
 
 def _snapshot(root, names):
@@ -126,7 +126,18 @@ def _install(root, stage, baseline, before, after, units):
         raise
 
 
-def _prepare(root, baseline, before, updates, apply, report):
+def _target(root):
+    st = root.stat()
+    return [str(root.resolve()), st.st_dev, st.st_ino]
+
+
+def _identity(head, rows, snapshot):
+    files = [(n, data.hex(), mode) for n, (data, mode) in sorted(snapshot.items())]
+    payload = [head, sorted(rows, key=lambda r: r["name"]), files]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def _prepare(root, baseline, before, updates, apply, report, expected):
     with tempfile.TemporaryDirectory(prefix=".sge-sync-", dir=root.parent) as tmp:
         stage = Path(tmp).resolve()
         for name in baseline[1]:
@@ -149,9 +160,11 @@ def _prepare(root, baseline, before, updates, apply, report):
         require(all(n in METADATA or any(n.startswith(d + "/") for d in folders) for n in changed),
                 "超出所选技能和模板元数据范围")
         report.update(files=changed, validation="已核对归档、技能名称、许可、锁定内容和模板清单")
+        report["preview"] = _identity([baseline[0], baseline[2]], report["skills"], after)
         if not apply:
             return
         # 仅显式应用才运行已核验来源的候选技能。不得以新锁自动批准新的知识检查器。
+        require(report["preview"] == expected, "与已审预览不一致，停止应用")
         create.check_stage(stage)
         require(_snapshot(stage, names) == after, "兼容性检查改变了候选内容")
         report["validation"] += "，离线自检和修复、问题改进、评估、用户行为审查路由通过"
@@ -165,11 +178,13 @@ def _prepare(root, baseline, before, updates, apply, report):
             raise RuntimeError(f"模板已更新，请核对未清理的备份 {BACKUP}") from exc
 
 
-def run(root, selection=(), *, apply=False):
+def run(root, selection=(), *, apply=False, version=None, expected=None):
     report = dict(mode="应用" if apply else "预览" if selection else "查版",
                   skills=[], files=[], applied=False)
     try:
         require(selection or not apply, "应用时必须明确选择技能或 --all")
+        require(version is None or len(selection or ()) == 1, "--version 只能选择单项技能")
+        require(bool(expected) == bool(apply), "应用时必须提供已审预览 --expect，预览时勿传")
         pins = skills._read_lock(root)
         names = tuple(selection or skills.BUNDLED)
         require(len(set(names)) == len(names) and set(names) <= pins.keys(), "技能未知或重复")
@@ -177,10 +192,12 @@ def run(root, selection=(), *, apply=False):
             require(not os.path.lexists(root / BACKUP), f"已有同步记录，请先核对 {BACKUP}")
             baseline = _clean(root)
             before = _snapshot(root, baseline[1])
-        updates = _query(pins, names, report["skills"])
+        updates = _query(pins, names, report["skills"], version)
         require(not any("error" in row for row in report["skills"]), "有查询失败，本批停止")
         if selection and updates:
-            _prepare(root, baseline, before, updates, apply, report)
+            _prepare(root, baseline, before, updates, apply, report, expected)
+        elif apply:
+            raise ValueError("未发现可应用的更新，请重新预览")
     except Exception as exc:
         report["error"] = str(exc) or type(exc).__name__
     return report
@@ -191,10 +208,12 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--skill", choices=skills.BUNDLED, action="append", help="可重复指定技能")
     group.add_argument("--all", action="store_true", help="选择全部七项")
+    parser.add_argument("--version", help="单项指定上游正式标签，如 v1.5.0")
+    parser.add_argument("--expect", help="已审预览摘要，应用前逐件核对")
     parser.add_argument("--apply", action="store_true", help="通过兼容性检查后写入所选更新")
     parser.add_argument("--json", action="store_true", help="以 JSON 输出完整提交号和变更清单")
     args = parser.parse_args(argv)
-    report = run(ROOT, skills.BUNDLED if args.all else args.skill, apply=args.apply)
+    report = run(ROOT, skills.BUNDLED if args.all else args.skill, apply=args.apply, version=args.version, expected=args.expect)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
@@ -205,6 +224,8 @@ def main(argv=None):
                   f"  {row['status']}  {row.get('error', '')}".rstrip())
         for name in report["files"]:
             print(f"  {name}")
+        if "preview" in report:
+            print("预览摘要", report["preview"])
         if "validation" in report:
             print(report["validation"])
         if "error" in report:

@@ -1,0 +1,289 @@
+"""仅判定新追加的对外动作。历史回放始终使用已登记的 external。"""
+import re
+
+_ACTION = re.compile(
+    r"推送|对外发布|线上发布|git\s+push\b|外发|对外发送|发送?给|上传到外部|发送到外部", re.I)
+_QUOTE = re.compile(r'“([^”]*)”|「([^」]*)」|『([^』]*)』|"([^"]*)"|‘([^’]*)’')
+_REFERENCE = re.compile(r"(?:参考材料|附件|仅供参考|仅作参考|引用|仅引用|只引用|历史引用|旧会议原话|旧记录|引文|原话|不需处理|无需处理)\s*[：:]")
+_ROUND = r"(?:本次|这次|本轮|现在|接下来|当前)"
+_NOW = re.compile(_ROUND + r"(?:仍|还|再|请|需|要|必须|禁止|不|把|将|立即|执行|推送|外发)")
+_DENY = re.compile(r"禁止|严禁|不得|不要|不需要|不用|不许|无需|不必|不允许|不能|不可|不准|不再|不|别|勿")
+_HISTORY = re.compile(r"(?:已经|曾经|已|上次|此前|之前|昨天|昨日)(?:完成|被)?$")
+_BOUNDARY = re.compile(r"[。；;，,！!？?\r\n]+|但是|但|而是|然后|并且|并(?!非)|同时|随后")
+
+
+def _pause(reason):
+    raise ValueError("external_intent_unclear: " + reason +
+                     "。暂停相关外发和放行，未写入本轮追加。请接手人核对原委托、目标及有效授权，澄清后重新追加。")
+
+
+# 分句后取谓语及其宾语。修饰语不必逐一列举，中心词和语序决定是否回指。
+_DIRECTIVE = re.compile(r"指令|原话|引文|原文|指示|命令|要求|指引|嘱咐|交代|吩咐|约定|指派|嘱托")
+_POINT = re.compile(r"(?:上述|上面|上文|上条|前述|前面|前文|以上|原文|引文|原话|这|那|该|此|它|其|刚才)"
+                    r"(?:的|条|项|段|句|份)*(?:内容|操作|步骤|动作|方案|说法|事项|任务)?")
+_DO = re.compile(r"执行|落实|采纳|实施|办理|照办|照做|照发|操作|处理|遵从|遵循|照搬|履行|照着做|做$|办$")
+_BASIS = re.compile(r"按照|依照|遵照|根据|依|按|照|把|将")
+_INLINE = re.compile(r"(?:执行|照办|照做|落实|采纳)(?:以下|下列|这条|该条)?(?:要求|指令|原话)?[：:]?$")
+_SOURCE = re.compile(r"引用|引文|原话|参考|附件|旧版|历史|旧记录|会议|不需处理|无需处理")
+_INSPECT = re.compile(r"修改|核对|查看|检查|更新|查阅|阅读|回查|比对|核查|查验|审阅|查找|检索|浏览|翻看|仅看|只看")
+_NOUN = re.compile(r"(?:(?:到|至|给|向)[\w./-]+的|的)?(?:操作|历史)?"
+                   r"(?:按钮|文案|规则|记录|日志|功能|说明|历史|清单|明细|报告|状态|结果|情况)")
+_NEXT = re.compile(r"请|再|(?<!最)后(?!台|续)|接着|交给|发往|去$|且|顺便|继续|立刻|立即|马上|同时|并"
+                   r"|还要|必须|把|将|转而|执行|落实|办理|照做|照办|完(?:毕)?$")
+_UNCLEAR = re.compile(r"照旧|照此|按此|同上|沿用|依样|原样|照着|照前|照常|照搬|按原|一如既往")
+_LOCAL = re.compile(r"(?:本地(?:的)?(?:备份|校对|校验|保存|检查|测试|核对|整理|归档)|其他事项|另一个本地任务)")
+
+
+def _inspection(prefix, tail):
+    """查阅谓语可以带限定语。下一个动作以及发送目标不属于该名词。"""
+    read = _INSPECT.search(prefix)
+    noun = _NOUN.match(tail)
+    if not read or not noun or _NEXT.search(prefix[read.end():]):
+        return False
+    return not re.match(r"(?:到|给|至|向)", tail[noun.end():])
+
+
+def _object(part, verb, quoted):
+    """执行某指令、按某指令办理、把某指令落实。返回采纳范围及去掉宾语的前缀。"""
+    before, after = part[:verb.start()], part[verb.end():]
+    basis = _BASIS.search(before)
+    if basis:
+        obj = before[basis.end():]
+        before = before[:basis.start()]
+    elif after:
+        obj = after
+    else:
+        obj = before if _DIRECTIVE.search(before) else ""
+    obj = re.sub(r"^一下|(?:来|逐条|一下|吧|吗|么|即可|就行|一遍)$", "", obj)
+    if _LOCAL.fullmatch(obj) and not (basis and after):
+        return "local", before
+    if re.search(r"其他|另外|其余|前者|后者|第.+条|另一", obj) or (basis and _DENY.search(obj)):
+        return "unknown", before
+    # 普通的“执行本地检查要求”没有引文或回指，不凭“要求”二字推断外发。
+    linked = quoted or _POINT.match(obj) or re.search(r"所引|引用|原话|原文|引号|引文", obj)
+    if ((linked and _DIRECTIVE.search(obj)) or _POINT.fullmatch(obj) or (basis and obj == "原样") or
+            verb[0] in ("照办", "照做", "照发", "照着做") or
+            (not obj and before.endswith(("原样", "照常")))):
+        return "reference", before
+    return "unknown", before
+
+
+# 只识别有限结构的名词短语，不让末尾的名词覆盖中间另一项动作。
+_NUMBER = r"(?:[0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,6})"
+_PERIOD = rf"(?:{_NUMBER}年(?:{_NUMBER}月)?|{_NUMBER}月(?:{_NUMBER}[日号])?|第{_NUMBER}季度|[本上][月季])"
+_POSITION = rf"(?:第{_NUMBER}[页行列项条节段栏章]|[首末][页行列项节段栏章])"
+_QUANTITY = rf"(?:{_NUMBER}[笔条行列项份个处页组])"
+_QUALIFIER = r"(?:重复|异常|错误|缺失|遗漏|原始|本地)"
+_DOCUMENT_NOUN = (r"(?:[初原文草]稿|档案|说明|清单|条目|标题|日期|月份|统计表?|单位名?"
+                  r"|总数|总额|(?:总)?金额|余额|差额|计数|数量|页数|备注栏|[表页行列栏](?:头|号|码|名)?|明细|记录)")
+_DOCUMENT_OBJECT = re.compile(rf"(?:{_PERIOD}的?)?(?:{_POSITION}的?)?(?:{_QUALIFIER}的?)?"
+                              rf"(?:{_QUANTITY}的?)?(?:{_QUALIFIER}的?)?{_DOCUMENT_NOUN}")
+_DOCUMENT_EDIT = re.compile(r"(?:保留|[修订校更纠]正|修订|改写|更改|重算|刷新|[划删]去|补齐|[标圈]出)")
+_DOCUMENT_INTRO = re.compile(r"^(?:" + _ROUND + r")?(?:请|务必|需要|应当|先)*")
+_DRAFT_RETENTION = re.compile(r"(?:保留|保存)[初原文草]稿")
+
+
+def _independent_document_action(part):
+    """只有句首编辑动作和完整文稿或数据宾语时才匹配。"""
+    statement = _DOCUMENT_INTRO.sub("", part)
+    edit = _DOCUMENT_EDIT.match(statement)
+    if not edit:
+        return False
+    obj = statement[edit.end():]
+    return len(obj) >= 2 and _DOCUMENT_OBJECT.fullmatch(obj) is not None
+
+
+def _adoption(direct, quoted, *, historical_only=False):
+    """有对外引文时，不能把无法解析的执行请求默认为仅供参考。"""
+    requested = declined = retention_pending = False
+    for clause in _BOUNDARY.split(direct):
+        part = re.sub(r"\s+", "", clause)
+        if not part:
+            continue
+        if part.endswith(("：", ":")) and not _DO.search(part):
+            continue
+        verb = _DO.search(part)
+        if verb and verb[0] == "操作" and _INSPECT.search(part[:verb.start()]) and _NOUN.match(part[verb.end():]):
+            verb = _DO.search(part, verb.end())
+        if not verb:
+            if _UNCLEAR.search(part) and (quoted or (_ACTION.search(direct) and not _ACTION.search(clause))):
+                _pause("请核实是否沿用引文")
+            if (_ACTION.search(clause) or _INSPECT.search(part) or
+                    part.endswith(("参考", "留存", "保留原稿", "保存原稿", "后", "完毕"))):
+                continue
+            # 只为与已完成事实并列、宾语明确的独立文稿或数据动作解除默认暂停。
+            if quoted and not (historical_only and _independent_document_action(part)):
+                if _DRAFT_RETENTION.fullmatch(_DOCUMENT_INTRO.sub("", part)):
+                    # 保留文稿可与明确采纳并存，但它自身不能说明是否采纳。
+                    retention_pending = True
+                else:
+                    _pause("无法排除采用引文，请明确动作及对象")
+            continue
+        role, before = _object(part, verb, quoted)
+        if role == "local" or re.search(r"是否|能否|如何|为什么|怎么", before) or part.endswith(("吗", "么")):
+            continue
+        if role == "unknown":
+            if quoted:
+                _pause("照办的对象或范围不清")
+            continue
+        if re.search(r"取消|撤销|撤回|如果|除非|视情况|曾经|已经", before):
+            _pause("照办的条件、时点或撤销待核")
+        negations = list(_DENY.finditer(before))
+        if negations:
+            if len(negations) > 1 or before[negations[0].end():] not in ("", "再", "直接"):
+                _pause("请核实是否采纳引文")
+            declined = True
+        else:
+            requested = True
+    if requested and declined:
+        _pause("同一指代的采纳与禁令冲突")
+    if retention_pending and not requested:
+        _pause("无法排除采用引文，请明确动作及对象")
+    return requested
+
+
+_PAST_SUBJECT = (r"(?:旧版|前版|原版|旧稿|原稿|旧包|上一版本?|清单|文稿"
+                 r"|(?:旧版|月度|季度|年度)?(?:报告|报表))")
+_PAST_TIME = r"(?:上次|此前|之前|昨天|昨日|前天|前日|去年|上月|上周|上季度|上一轮)"
+_COMPLETED_PREFIX = re.compile(rf"(?:{_PAST_SUBJECT}(?:{_PAST_TIME})?|{_PAST_TIME}(?:{_PAST_SUBJECT})?)"
+                               r"(?:已经|曾经|已)(?:完成|被)?")
+
+
+# 只对单一明确代码放宽背景引文。其他收件对象仍由原流程保守处理。
+_HISTORICAL_TARGET = r"(?:[甲乙丙丁戊己庚辛壬癸](?:方|组|站)?|[A-Za-z0-9][A-Za-z0-9._/-]{0,63})"
+_HISTORICAL_TAIL = re.compile(rf"(?:了|(?:到|至|给|向){_HISTORICAL_TARGET})?")
+
+
+def _historical_statement(body, action):
+    """只识别单句、完成态的外发陈述。混合动作和不确定陈述仍参与歧义检查。"""
+    prefix = body[:action.start()].rstrip()
+    tail = body[action.end():].strip().removesuffix("。").rstrip()
+    return (_COMPLETED_PREFIX.fullmatch(prefix) is not None
+            and _HISTORICAL_TAIL.fullmatch(tail) is not None)
+
+
+def _resolve(texts):
+    """分项与原话共享引文候选。先取直接要求，再解析回指，避免按时态猜测。"""
+    direct, candidates = [], set()
+    unmarked = quoted = unresolved_quote = False
+    for text in texts:
+        parts, cursor = [], 0
+        for match in _QUOTE.finditer(text):
+            left = text[cursor:match.start()]
+            body = match.group()[1:-1].strip()
+            cursor = match.end()
+            clause = _BOUNDARY.split(left.rstrip())[-1]
+            inline = _INLINE.search(clause)
+            term = _ACTION.match(body)
+            if inline:
+                # “请执行：‘…’”已直接绑定，不能把执行二字再解释成回指。
+                if _DENY.search(clause[:inline.start()]):
+                    _pause("引文的采纳范围不清")
+                parts.extend((left.rstrip()[:-len(inline.group())], "。", body, "。"))
+            elif term and ((term.end() == len(body) and _DENY.search(clause)) or
+                           (_INSPECT.search(clause) and
+                            (term.end() == len(body) or _NOUN.fullmatch(body[term.end():])))):
+                parts.extend((left, body))
+            else:
+                source = _SOURCE.search(clause)
+                action = _ACTION.search(body)
+                if source or action:
+                    candidates.add(body)
+                if action:
+                    quoted = True
+                    unmarked |= not source
+                    if not (_REFERENCE.fullmatch(clause.strip()) and _historical_statement(body, action)):
+                        unresolved_quote = True
+                # 来源标签只在引号紧前生效，不能吞掉后句中对原话的间接指代。
+                label = source and not (_DO.search(clause) or _ACTION.search(clause))
+                parts.extend((left, "：。" if label else "。"))
+        outside = "".join(parts) + text[cursor:]
+        if re.search('[“”「」『』"‘’]', outside):
+            _pause("引用边界不清")
+        direct.append(outside)
+
+    if _adoption("。".join(direct), quoted, historical_only=not unresolved_quote):
+        if len(candidates) != 1:
+            _pause("请明确要执行的那一条引文")
+        body = candidates.pop()
+        if not _ACTION.search(body) or not list(_actions(body)):
+            _pause("引用没有可确认的当前外发动作或禁令")
+        direct.append(body)
+    elif unmarked:
+        _pause("请区分引用与本次要求")
+    return direct
+
+
+def _target(action, tail):
+    # 只在目标明确分离时允许并存。省略或代词不能证明是另一个目标。
+    prefix = "" if action.endswith("给") else r"(?:到|至|给|向)"
+    match = re.match(prefix + r"([\w./-]+)", tail)
+    if not match:
+        return ""
+    value = match[1].casefold()
+    if re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的", value):
+        _pause("外发目标指代不清")
+    # 次数与后续动作不是目标名称。保留真正的名称，无法确认分离时由冲突检查暂停。
+    suffix = r"(?:共|各)?[一二两三四五六七八九十百0-9]+(?:次|遍)|之后|以后|然后|后(?=再|请|保留|继续)"
+    return re.split(suffix, value, 1)[0]
+
+
+def _actions(direct):
+    if re.search(r"(?:撤销|撤回|取消)[^。；;，,！!？?\n]*(?:禁令|授权|许可|限制|决定)", direct):
+        _pause("外发相关撤销未经核实")
+    if re.search(r"(?:本次|这次|本轮|现在|当前)(?:也|还|仍然|仍)?(?:一样|照旧|同上|如此)", direct):
+        _pause("请明确本次沿用的动作和目标")
+    for part in _BOUNDARY.split(direct):
+        reference = _REFERENCE.search(part)
+        if reference:
+            rest = part[reference.end():]
+            current = _NOW.search(rest)
+            part = part[:reference.start()] + (" " + rest[current.start():] if current else "")
+        last = 0
+        denied = False
+        for match in _ACTION.finditer(part):
+            prefix = re.sub(r"\s+", "", part[last:match.start()])
+            tail = part[match.end():].strip()
+            last = match.end()
+            if re.search(r"撤销|撤回|取消|并非|不是不|不排除|视情况|酌情|如果|除非|能否.*再|未核|未经", prefix) or re.match(
+                    r"(?:要求|授权|决定)?(?:已)?(?:取消|撤回|撤销)", tail):
+                _pause("外发的撤销、条件或否定范围待核")
+            if re.search(r"(?:是否|能否|如何|怎么|为什么|为何|何时|哪里)(?:需要|允许|可以|应该|要|能|可)?$", prefix) or re.match(
+                    r"^(?:吗|么|了[吗么])", tail):
+                continue
+            if _HISTORY.search(prefix) or re.match(r"过(?:了|的|$)", tail):
+                continue
+            if _inspection(prefix, tail):
+                continue
+            negations = list(_DENY.finditer(prefix))
+            if len(negations) > 1 or re.search(r"不要不|不得不|不能不|非要|不禁止|不反对|不拒绝", prefix):
+                _pause("双重否定或否定范围不清")
+            if negations:
+                scope = prefix[negations[0].end():]
+                if not re.fullmatch(r"(?:再|直接|立即|擅自|对外|执行|进行|继续|[把将](?:原稿|文件|结果|新版))*", scope):
+                    _pause("否定与外发的关系不明")
+                denied = True
+            elif not (denied and re.fullmatch(r"(?:或|或者|、|和|及)", prefix)):
+                denied = False
+            yield denied, _target(match[0], tail)
+
+
+def external(accept, original, explicit):
+    """分项与原话均能提出要求。显式风险不能因一段文字自动降级。"""
+    send, forbid = set(), set()
+    texts = [text for text in (accept, original) if text]
+    if not any(_ACTION.search(text) for text in texts):
+        # 只有回指、没有可核对的原文时，不能凭空排除对外义务。
+        if not explicit and not any(_QUOTE.search(text) for text in texts):
+            direct = "。".join(texts)
+            if any(_DO.search(c) for c in _BOUNDARY.split(direct)) and _adoption(direct, False):
+                _pause("未提供被采纳的原文")
+        return explicit
+    for text in _resolve(texts):
+        for denied, target in _actions(text):
+            (forbid if denied else send).add(target)
+    # 目标缺失或一个是另一个的前缀，都不足以证明二者互不相干。
+    overlap = any(a.startswith(b) or b.startswith(a) for a in send for b in forbid)
+    if forbid and (explicit or overlap):
+        _pause("外发要求或显式外发标志与禁令存在冲突")
+    return explicit or bool(send)

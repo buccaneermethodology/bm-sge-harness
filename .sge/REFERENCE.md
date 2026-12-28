@@ -35,6 +35,10 @@ python3 .sge/sge.py note --id S-001 --next '已复现，开发者接下来修复
 
 原约定允许选用 `--scope 'src/*' --scope 'tests/*'` 约束路径。涉及已采用的机器合同用 `--contract` 指向项目内合同包。每个验收项各传一次 `--accept`，高风险和外部任务须在 start 给 `--counterexample`。保留完整验收清单，避免只写实现方法。修改后将输入、命令、预期、实际输出及失败记录保存在本次任务目录，按[逐项记录](JOURNAL.md)继续。
 
+绑定六件合同后，查看 `start` 或 `resume` 返回的 `route.agreement`。`entry` 保留包目录，`contract.entry` 是模块声明的调用入口。`compatibility`、`rollback` 和 `non_goals` 来自 `constitution.json`，模块自己的排除项与状态条件保留在 `contract` 内。`sources` 标出各字段在包中的读取位置，`binding` 保存各文件摘要。
+
+`rollback_status` 区分未提供（`absent`）、空值（`empty`）和已声明（`declared`）。已声明只表示有原文，仍需核实办法是否可用或不适用理由是否成立。兼容对象只有空白时，`advisories` 提醒核实兼容对象和版本，原值照录。高风险合同缺少回滚说明时，提醒核对写入与状态变化。普通任务中途升级为高风险时，追加结果的 `assessment.contract_advisories` 和接手时的 `route.agreement.advisories` 按当前风险显示提示，实施准入仍待审时也显示。回滚仍为补充项，原必填校验、审查与合同变动检查继续生效。旧开工记录不追写。
+
 ## 怎样选任务
 
 - `consult` 用于简单只读，`copy` 用于普通文案。已有追踪范围、跨文件研究或要留下成果时改用相应非平凡类型。
@@ -73,3 +77,9 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 在受信项目内运行 `python3 .sge/sge.py successor --base 起点提交 --id 本次高风险核验任务 --distribution 独立目录`。独立目录是当前提交的干净导出或克隆。结果包含完整分发差异和本地保留材料的路径与摘要，仅保存在项目及分发目录以外的受控位置。清单变动时重新复核。没有回执时返回 pending_independent_review 并以非零退出。
 
 独立人员从受信提交和实际项目重新核对，检查 history、sessions、open 与逐项证据。外部 JSON 回执包含 version 为 1、task、base、head、binding、actor、origin、evidence、limitations、verdict 为 verified，distribution 与 local 分别填写排序后的全部变化路径，open 填原清单中的全部开放任务。宿主核实独立性与回执原件后，按既有 SGE_REVIEW_LEDGER 机制登记其原始字节摘要。两份文件均须位于两棵树之外。对同一命令追加 --receipt 和回执绝对路径重核。实施者不能自行出具复核或登记独立性。通过仅证明该版范围已独立核对，旧任务、真实验收、check 与发布授权须分别处理。
+
+## 兼容入口
+
+[人工接续、升级来源及分层结果](COMPATIBILITY.md) 列出 continue --manual 的预览、核准和恢复，仓外材料的字段及有效期，以及 check、--base、--ci 的覆盖边界。自动放行必须使用可信入口和明确的全量判据。
+
+[按原题逐项核验、追溯变更和恢复事务](SCOPE.md) · 新计划版本 2，旧记录分项未知。原定本地、业务验收与发布分别核对。

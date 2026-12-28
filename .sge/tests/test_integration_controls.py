@@ -144,3 +144,143 @@ class Integrated(unittest.TestCase):
         with sqlite3.connect(db) as con: con.execute("DELETE FROM events")
         self.assertTrue(self.cli("resume",*ID)["assessment"]["required_checks_pending"])
         self.assertNotEqual(self.budget(dict(kind="init")).returncode,0)
+
+    def received_task(self, *, expanded=False):
+        req = {"R1": ["AGENTS.md"]}
+        target = self.ev.parent
+        self.table = self.root / "Dashboard/Sessions.md"
+        self.final = target / "completion.json"
+        self.tx = self.root / "Dashboard/.scope-transaction"
+        self.marker = self.tx.parent / (self.tx.name + ".committed")
+        files = ["Progress.md", "README.md", "registration.json", "start.json",
+                 "events/000001.json", "test.log"]
+        if expanded:
+            files += ["Goal.md", "Execution.md", "Closeout.md", "events/000002.json", "completion.json"]
+        self.start(handoff=dict(requirements=req, entry="AGENTS.md", goal="检查原始条件",
+            receiver="receiver", builder="builder", reviewer="third", authority="local",
+            dependencies="base", expected={"R1":"保持预期"}, failures=[], untested=[], evidence="read",
+            writable=["Dashboard/Sessions.md"] + [str((target / f).relative_to(self.root)) for f in files]))
+        self.record()
+        if expanded:
+            self.cli("note", *ID, "--next", "复核")
+        self.put("packet.json", candidate_audit.capture(self.root, self.base, req))
+        self.cli("receive", *ID, "--actor", "receiver")
+        self.cli("gate", *ID, "--phase", "acceptance")
+        self.before = self.table.read_bytes()
+
+    def assert_closed_once(self):
+        self.assertFalse(self.tx.exists() or self.marker.exists())
+        self.assertEqual(self.table.read_bytes().count(b"| done |"), 1)
+        saved = (self.table.read_bytes(), self.final.read_bytes())
+        result = self.cli("resume", *ID)
+        self.assertEqual(result["state"], "done")
+        self.assertFalse(result["assessment"]["required_checks_pending"])
+        self.assertTrue(self.cli("check")["global_verified"])
+        self.cli("finish", *ID, fail="inactive_task")
+        self.assertEqual(saved, (self.table.read_bytes(), self.final.read_bytes()))
+
+    def test_received_finish(self):
+        self.received_task(expanded=True)
+        receipt = self.host / "received.json"
+        raw = receipt.read_bytes()
+        changed = json.loads(raw)
+        changed["receipt"]["snapshot"] = "0" * 64
+        self.put("received.json", changed)
+        self.cli("finish", *ID, fail="required_check_pending")
+        receipt.unlink()
+        self.cli("finish", *ID, fail="required_check_pending")
+        self.assertFalse(self.tx.exists() or self.final.exists())
+        receipt.write_bytes(raw)
+        self.cli("finish", *ID)
+        self.assert_closed_once()
+        # 同一任务内的外来文件、可执行位、共享主表其他字节及索引都不能豁免。
+        for path in (self.ev.parent / "other", self.table, self.final, self.ev.parent / "Progress.md"):
+            old = path.read_bytes() if path.exists() else None
+            path.write_bytes((old or b"") + b"extra\n")
+            self.cli("check", fail="blocked")
+            if old is None:
+                path.unlink()
+            else:
+                path.write_bytes(old)
+        self.final.chmod(0o755)
+        self.cli("check", fail="blocked")
+        self.final.chmod(0o644)
+        self.run_cmd("git", "add", "Dashboard/Sessions.md")
+        self.cli("check", fail="blocked")
+
+    def interrupt_finish(self, hook):
+        code = """import sys,runpy
+from pathlib import Path
+sys.path.insert(0,'.sge')
+from tools import scope_transaction as tx
+put=tx._put
+def fault(path,data):
+    put(path,data)
+""" + hook + """
+tx._put=fault
+runpy.run_path('.sge/sge.py',run_name='__main__')"""
+        p = subprocess.run([sys.executable, "-B", "-c", code, "finish", *ID],
+                           cwd=self.root, env=self.env, capture_output=True)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.cli("resume", *ID, fail="scope_recovery_required")
+        self.cli("check", fail="scope_recovery_required")
+
+    def recover_finish(self, committed):
+        from tools.verification import pin
+        file = self.marker if committed else self.tx / "intent.json"
+        raw = file.read_bytes()
+        args = ("recover-scope", "--transaction", pin(json.loads(raw)))
+        saved = self.table.read_bytes()
+        self.table.write_bytes(saved + b"concurrent\n")
+        self.cli(*args, fail="scope_recovery_conflict")
+        self.assertEqual(self.table.read_bytes(), saved + b"concurrent\n")
+        self.table.write_bytes(saved)
+        result = self.cli(*args)
+        # 恢复档案属于新增文件。模拟保管方核验并移交到仓外，不修改原回执。
+        self.assertTrue(result["archive_pending"])
+        archive = self.root / result["archive"]
+        self.assertEqual((archive / "intent.json").read_bytes(), raw)
+        self.assertEqual((archive / "committed").exists(), committed)
+        if not committed:
+            self.assertEqual(self.before, self.table.read_bytes())
+            self.assertFalse(self.final.exists())
+            self.cli("finish", *ID, fail="required_check_pending")
+        archive.rename(self.folder / "custody")
+        self.assertEqual((self.folder / "custody/intent.json").read_bytes(), raw)
+
+    def test_received_interrupted_before_commit(self):
+        self.received_task()
+        self.interrupt_finish("""    if path.name == 'Sessions.md':
+        import subprocess
+        subprocess.run([sys.executable, '-c',
+            "from pathlib import Path; Path('Dashboard/Artifacts/Goal-S-001/other').write_text('concurrent')"], check=True)""")
+        self.assertFalse(self.marker.exists())
+        self.recover_finish(False)
+        other = self.ev.parent / "other"
+        self.assertEqual(other.read_text(), "concurrent")
+        self.cli("finish", *ID, fail="required_check_pending")
+        other.rename(self.folder / "other")
+        self.cli("finish", *ID)
+        self.assert_closed_once()
+
+    def test_received_interrupted_after_commit(self):
+        self.received_task()
+        self.interrupt_finish("""    if path.name == '.scope-transaction.committed':
+        raise ValueError('interrupted')""")
+        saved = self.final.read_bytes()
+        self.recover_finish(True)
+        self.assertEqual(saved, self.final.read_bytes())
+        self.assert_closed_once()
+
+    def test_received_concurrent_projection(self):
+        self.received_task()
+        page = self.ev.parent / "Progress.md"
+        self.interrupt_finish("""    if path.name == 'completion.json':
+        path.with_name('Progress.md').write_text('concurrent')""")
+        self.assertEqual(page.read_text(), "concurrent")
+        self.assertEqual(self.table.read_bytes(), self.before)
+        self.assertFalse(self.marker.exists())
+        from tools.verification import pin
+        token = pin(json.loads((self.tx / "intent.json").read_bytes()))
+        self.cli("recover-scope", "--transaction", token, fail="scope_recovery_conflict")
+        self.assertEqual(page.read_text(), "concurrent")

@@ -18,9 +18,12 @@ def _api(repo, suffix):
     return json.loads(skills.public_bytes(url, 2**20), object_pairs_hook=skills._unique)
 
 
-def _release(pin):
+def _release(pin, requested=None):
     repo = pin["repo"]
-    latest = _api(repo, "releases/latest")
+    if requested is not None:
+        require(re.fullmatch(r"v?[0-9]+[.][0-9]+[.][0-9]+", requested), "invalid release tag")
+    latest = _api(repo, "releases/tags/" + requested if requested else "releases/latest")
+    require(requested is None or requested == latest["tag_name"], "wrong release tag")
     tag = latest["tag_name"]
     require(
         latest["draft"] is False

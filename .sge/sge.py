@@ -66,6 +66,12 @@ def parser():
     cancel = cmds.add_parser("cancel")
     for key in ("id","reason","source"):
         cancel.add_argument("--"+key, required=True)
+    trace = cmds.add_parser("trace",help="逐项核验来源、变化、观察和独立证据")
+    trace.add_argument("--id",required=True)
+    trace.add_argument("--owner")
+    trace.add_argument("--sync",action="store_true")
+    trace.add_argument("--file",type=Path)
+    cmds.add_parser("recover-scope").add_argument("--transaction",required=True)
     p.add_argument("--controls", action="store_true", help="冻结宿主提供的任务核验条件")
     for name in ("budget","receive","audit"):
         op = cmds.add_parser(name)
@@ -73,7 +79,7 @@ def parser():
         if name == "receive":
             op.add_argument("--actor",required=True)
     p.add_argument("--builder", required=True)
-    p.add_argument("--accept", required=True, action="append", help="每个独立验收项重复一次")
+    p.add_argument("--accept", action="append", help="每个独立验收项重复一次")
     p.add_argument("--source", default="首次任务要求")
     p.add_argument("--counterexample")
     p.add_argument("--stage", help="跨任务共享的阶段名称")
@@ -98,6 +104,7 @@ def parser():
             entry.add_argument("--evidence", required=True)
         elif name == "record":
             entry.add_argument("--item", required=True)
+            entry.add_argument("--fact", action="store_true", help="本次证据明确使用 sge_fact_v1，见 JOURNAL.md")
             entry.add_argument("--outcome", choices=("passed", "failed", "blocked"), required=True)
             for field in ("entry", "input", "observed", "evidence"):
                 entry.add_argument("--" + field, required=True)
@@ -106,11 +113,14 @@ def parser():
         else:
             change = entry.add_mutually_exclusive_group(required=True)
             change.add_argument("--accept")
-            change.add_argument("--defer", metavar="ITEM")
-            entry.add_argument("--replaces", metavar="ITEM")
+            entry.add_argument("--original", help="分拆追加时逐项附同轮完整原话，不能代替授权")
+            entry.add_argument("--finding", action="store_true", help="沿用整句重判的问题核查要求")
+            entry.add_argument("--generated-artifact", action="store_true", help="沿用整句重判的模型评价要求")
+            change.add_argument("--defer", metavar="ITEM", help="核对延期请求，生效另走 trace --sync")
+            entry.add_argument("--replaces", metavar="ITEM", help="核对替换请求，生效另走 trace --sync")
             entry.add_argument("--loss", help="被替换或延期部分的实际影响")
             entry.add_argument("--successor", help="后继任务或恢复条件")
-            entry.add_argument("--decision", help="批次内的授权决定原件")
+            entry.add_argument("--decision", help="本任务内可公开核对的决定副本，替换或延期仅比对，不直接生效")
             entry.add_argument("--because", required=True)
             entry.add_argument("--source", required=True)
             entry.add_argument("--counterexample")
@@ -135,9 +145,17 @@ def parser():
     for command in ["resume", "note", "continue", "finish"]:
         p = cmds.add_parser(command)
         p.add_argument("--id", required=command != "resume")
+        if command == "continue":
+            p.add_argument("--manual", action="store_true", help="核实人工在办，按当前时点接续")
+            p.add_argument("--actor")
+            group = p.add_mutually_exclusive_group()
+            group.add_argument("--preview", action="store_true")
+            group.add_argument("--apply", metavar="PREVIEW_ID")
+            group.add_argument("--recover", metavar="TRANSACTION")
         if command == "note":
             p.add_argument("--next", required=True)
             p.add_argument("--owner")
+    cmds.add_parser("reclassify", help="按受信证据纠正原号的本地清理分类").add_argument("--id", required=True)
     p.add_argument("--kb", choices=["updated", "unchanged"], help="可选，核对实际知识源变化")
     history = cmds.add_parser("verify-history", help="仅查验旧任务签名")
     history.add_argument("--id", required=True)
@@ -152,7 +170,7 @@ def parser():
     c.add_argument("--base", help="trusted Git base, defaults to HEAD")
     cmds.add_parser("render").add_argument("--check", action="store_true")
     cmds.add_parser("kb-check").add_argument("--request", type=Path, required=True)
-    for name in ("budget","receive","audit","route", "start", "continue", "gate", "resume", "note", "record", "observe", "amend", "handoff", "finish", "kb-check"):
+    for name in ("budget","receive","audit","trace","route", "start", "continue", "gate", "resume", "note", "record", "observe", "amend", "handoff", "finish", "reclassify", "kb-check"):
         cmds.choices[name].add_argument(
             "--global-skill",
             action="append",
@@ -194,6 +212,8 @@ def main(args):
         and target["protocol"] == "proportional",
         "strict_protocol_requires_its_own_admission",
     )
+    if cmd in ("check","continue","finish","record","gate","resume","overview","start"):
+        require(not safe(project, ".sge-adoption/lock").exists(), "installation_incomplete")
     if cmd == "customize":
         from tools.common import unique
         require(project == SOURCE and os.environ.get("CI", "").lower() != "true",
@@ -203,14 +223,42 @@ def main(args):
     config = dict(config, **view["machine"])
     if cmd == "rules":
         return view
-    if cmd in ("register","start","stage","cancel","continue","record","observe","amend","note","finish"):
+    from tools import manual_continuation as manual, scope_transaction as tx
+    if cmd == "recover-scope":
         with board.locked(project):
+            require(not manual.pending(project),"manual_recovery_required")
+            require(not safe(project,".sge-adoption/lock").exists(),"installation_incomplete")
+            return tx.recover(project,args.transaction)
+    require(not tx.pending(project),"scope_recovery_required")
+    if cmd == "continue":
+        require(args.manual == bool(args.preview or args.apply or args.recover), "manual_mode_required")
+        if args.recover:
+            with board.locked(project):
+                return manual.recover(project,args)
+    require(not manual.pending(project), "manual_recovery_required")
+    reading = cmd in ("check","overview","resume","gate","handoff") or getattr(args,"preview",False)
+    if reading:
+        require(not safe(project,"Dashboard/.session-lock").exists(), "registry_busy")
+        table = safe(project,"Dashboard/Sessions.md")
+        table_bytes = table.read_bytes()
+    if cmd in ("register","start","stage","cancel","continue","trace","record","observe","amend","note","finish","reclassify") and not getattr(args,"preview",False):
+        with board.locked(project):
+            require(not tx.pending(project),"scope_recovery_required")
+            require(not manual.pending(project), "manual_recovery_required")
+            require(not safe(project, ".sge-adoption/lock").exists(), "installation_incomplete")
+            require(customization.runtime(SOURCE,project,load(SOURCE/".sge/project.json"),args) == view, "rules_changed")
             result = dispatch(args, project, config, mode)
     else:
         result = dispatch(args, project, config, mode)
-    if cmd in ("budget","receive","audit","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
-               "overview", "handoff", "check", "setup", "doctor"):
+    if reading:
+        require(table.read_bytes() == table_bytes and not safe(project,"Dashboard/.session-lock").exists()
+                and not tx.pending(project) and not manual.pending(project), "registry_changed")
+    if cmd in ("budget","receive","audit","trace","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
+               "overview", "handoff", "check", "setup", "doctor", "reclassify"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
+    if cmd in ("route", "register", "start", "resume", "amend", "trace", "record", "finish"):
+        from tools import scope
+        result["intent_check"] = scope.guidance(cmd, args, result)
     return result
 
 
@@ -250,7 +298,7 @@ def dispatch(args, project, config, mode):
     if cmd in ("register","stage","cancel"):
         return board.manage(project,shared,SOURCE,args)
     if cmd == "overview":
-        return lifecycle.overview(project, SOURCE, shared)
+        return lifecycle.overview(project, SOURCE, shared, config)
     if cmd == "kb-check":
         require(not overrides or overrides == [routing.KB], "unexpected_global_skill")
         return knowledge.verify_delta(project, shared[routing.KB], args.request.resolve())
@@ -295,6 +343,14 @@ def dispatch(args, project, config, mode):
             note="按任务证据收尾。旧签名仅供 verify-history 按需查验。",
         )
     if cmd in ("route", "start"):
+        if cmd=="start" and not args.accept:
+            if args.id:
+                original=load(safe(board.batch(project,args.id),"registration.json"))
+                args.accept=original["criteria"]
+            else:
+                args.accept=[args.goal]
+        args.handoff_packet = journal.handoff_input(args) if cmd == "start" else None
+        inherited = (args.handoff_packet or {}).get("pending", {})
         result = routing.route(
             project,
             SOURCE,
@@ -306,6 +362,7 @@ def dispatch(args, project, config, mode):
             load(args.facts) if args.facts else None,
             [key for key in ("finding", "generated_artifact") if getattr(args, key)],
             getattr(args, "accept", ()),
+            inherited=[item["expected"] for item in inherited.values()],
         )
         if args.domain:
             from tools import portability
@@ -335,14 +392,31 @@ def dispatch(args, project, config, mode):
             args.base,
             args.ci or os.getenv("CI", "").lower() == "true",
         )
-    return lifecycle.active(project, SOURCE, shared, config, args, identities)
+    from tools import fact_review
+    result = lifecycle.active(project, SOURCE, shared, config, args, identities)
+    return fact_review.present(result, getattr(args, "fact_review", None))
 
 
 if __name__ == "__main__":
+    args = None
     try:
-        result = main(parser().parse_args())
+        args = parser().parse_args()
+        result = main(args)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        sys.exit(1 if result.get("conflicts") or result.get("status")=="pending_independent_review" else 0)
+        if args.command == "check":
+            partial = args.base and not (args.ci or os.getenv("CI","").lower()=="true")
+            valid = (result.get("status") == ("range_verified" if partial else "verified")
+                     and result.get("global_verified") is (not partial) and not result.get("blockers"))
+        elif args.command == "handoff":
+            valid = "packet" in result and result.get("status") != "blocked"
+        elif args.command == "overview":
+            valid = result.get("status") == "readback_only" and not result.get("errors")
+        elif args.command in ("finish","resume"):
+            valid = result.get("status") == ("done" if args.command=="finish" else "readback_only") or (
+                args.command == "resume" and ("open_tasks" in result or result.get("legacy")))
+        else:
+            valid = not result.get("conflicts") and result.get("status") != "pending_independent_review"
+        sys.exit(0 if valid else 1)
     except (
         ValueError,
         OSError,
@@ -352,5 +426,10 @@ if __name__ == "__main__":
         AttributeError,
         subprocess.SubprocessError,
     ) as exc:
-        print(json.dumps({"status": "blocked", "error": str(exc)}, ensure_ascii=False))
+        extra = {"current_scope": args.current_scope} if hasattr(args, "current_scope") else {}
+        if args and args.command == "handoff":
+            # 读回冲突、污染和其他较早失败不得回显未确认的详情。
+            extra = {}
+        print(json.dumps({"status": "blocked", "error": str(exc), **extra, "global_verified":False,
+                          "may_publish":False}, ensure_ascii=False))
         sys.exit(1)

@@ -1,16 +1,16 @@
-# BM-SGE-Harness · v0.7.0 stable
+# BM-SGE-Harness · v0.8.0
 
 [Project rules](.sge/PROJECT.md) · [Adoption and Git ownership](.sge/ADOPTION.md) · [Update and rollback](.sge/UPDATE.md)
 
-**New in v0.7.0.** Register a task before starting it under the same ID. Use `overview` to find batches and open items. Check evidence, budgets and candidate files at handoff. See [review requirements](.sge/REVIEW.md) for shared deliverables across repositories and high-risk changes to existing agreements.
+**New in v0.8.0.** Check [each requirement](.sge/SCOPE.md) against the original request and attachments. Record separate evidence for actions that can fail independently. Review [manual handoffs and upgrades](.sge/COMPATIBILITY.md) before resuming older work. A passing local check cannot clear unresolved failures elsewhere. Agents still need to read every source and verify who can authorize changes. See the [review requirements](.sge/REVIEW.md).
 
-**Upgrading from v0.6.0 or v0.5.0?** Unpack the verified v0.7.0 ZIP outside the project. From the new package run `python3 -I -B .sge/update.py --target "../my-app" --dry-run`. The updater preserves your dashboard, project rules and strategies by default. To update both unmodified strategy templates, include `--with-strategies` in the preview and the first update. Review the changes before removing `--dry-run`. Then run `python3 .sge/sge.py rules` and `python3 .sge/sge.py strategy-check`.
+**Upgrading from v0.7.0, v0.6.0 or v0.5.0?** Unpack the verified v0.8.0 ZIP outside the project. From the new package run `python3 -I -B .sge/update.py --target "../my-app" --dry-run`. The updater preserves your dashboard, project rules and strategies by default. To update both unmodified strategy templates, include `--with-strategies` in the preview and the first update. Review the changes before removing `--dry-run`. Then run `python3 .sge/sge.py rules` and `python3 .sge/sge.py strategy-check`.
 
 A project template for people working with coding agents. Ask for a fix in plain language. The agent should select the relevant skills, reproduce the problem and leave evidence for the next contributor.
 
 [中文快速入门](README.zh-CN.md) · [Team roles](kb/docs/strategy/Strategy_Human_AI_Development.md) · [Delivery policy](kb/docs/strategy/Strategy_Capability_Delivery.md) · [Task history](Dashboard/Sessions.md)
 
-[Download v0.7.0 ZIP (seven bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.7.0/bm-sge-harness-v0.7.0.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[v0.8.0 ZIP after publication (seven bundled skills)](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.8.0/bm-sge-harness-v0.8.0.zip) · [Use this template](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
 **Follow a task across sessions.** Each acceptance item links to its source, owner and evidence. A short task fits on one page. Multi-round work links goals, execution history and closeout. `resume` lists open items first. Use [the command guide](.sge/JOURNAL.md) for scope changes, import checks and risk changes. New tasks require an explicit `record` before completion. See [upgrade options](.sge/UPDATE.md) to include unmodified strategy templates.
 
@@ -94,7 +94,7 @@ flowchart TD
 - Already use trusted SSH? Try `python3 create.py my-app --private --ssh` (or replace `--private` with `--public`). SSH must authenticate as the same account. The repository creation API still needs the scopes above.
 - **If interactive preflight fails**, choose `1` for local only, `2` to check again over SSH, or Return to exit. Non-interactive commands exit with a nonzero status and no project created. GitHub can still reject a request after preflight.
 
-**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. The v0.7.0 ZIP includes all seven skills. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
+**Prefer the bundled versions?** Clone a repository made with GitHub’s **Use this template**, or use the complete ZIP directly as your project, including the hidden `.sge/` directory. Each uses its own bundled snapshots. The v0.8.0 ZIP includes all seven skills. Skip the creator and skill installation. For a ZIP without Git history, unpack outside any other repository and run `python3 .sge/sge.py setup --offline` to initialize Git.
 
 ## If creation or upload stops
 
@@ -150,7 +150,11 @@ Run these commands in a clean, independent Harness template checkout.
 ```sh
 python3 -I -B sync_skills.py --json
 python3 -I -B sync_skills.py --skill pdi --skill llm-artifact-evaluator
-python3 -I -B sync_skills.py --skill pdi --skill llm-artifact-evaluator --apply
+python3 -I -B sync_skills.py --skill pdi --skill llm-artifact-evaluator --apply --expect "$PREVIEW"
 ```
 
-The first command queries all seven official releases and reports individual failures. Select skills with repeated `--skill` or use `--all` for a staged preview. Only `--apply` writes to the template. It resolves releases again and runs candidate code in a temporary directory, so review upstream changes and use a trusted environment. License changes and changes to the independently pinned knowledge checker or its four contracts block refresh. Any selected failure stops the batch. Inspect `.git/bm-sge-sync` for backups if recovery is interrupted. Review, test and commit the resulting template before running the creator. Existing projects and global installations are independent. See the [Chinese maintenance guide](README.zh-CN.md#维护者如何检查和同步技能).
+The first command queries all seven official releases and reports individual failures. Select skills with repeated `--skill` or use `--all` for a staged preview. Only `--apply` writes to the template. Set PREVIEW to the reviewed digest. Use --skill NAME --version TAG on both invocations to pin one release. Application checks the complete staged snapshot and starting commit against the digest before running candidate code in a temporary directory, so review upstream changes and use a trusted environment. License changes and changes to the independently pinned knowledge checker or its four contracts block refresh. Any selected failure stops the batch. Inspect `.git/bm-sge-sync` for backups if recovery is interrupted. Review, test and commit the resulting template before running the creator. Existing projects and global installations are independent. See the [Chinese maintenance guide](README.zh-CN.md#维护者如何检查和同步技能).
+
+### Safe template regression tests
+
+On a trusted new distribution run `python3 -I -B .sge/offline_checks.py`. The [workflow](.github/workflows/template-tests.yml) checks offline skills and repair routing, then runs named integrity, simulated historical verification, authority and intent checks. The test process rejects network and subprocess calls. Avoid discovery or dispatch on old revisions which can generate keys and sign records. Verify real history [separately](.sge/REVIEW.md). Integration and upgrade tests are separate.

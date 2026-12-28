@@ -44,6 +44,10 @@ def _fingerprint(path):
 
 
 def capture(root, base, requirements):
+    return _capture(root, base, requirements, None)
+
+
+def _capture(root, base, requirements, closing):
     """以 HEAD、索引和文件系统各自的身份复算，远端留给真实回执。"""
     root = Path(root).resolve(strict=True)
     _require(root == Path(_git(root, "rev-parse", "--show-toplevel").rstrip("\n")).resolve())
@@ -55,6 +59,16 @@ def capture(root, base, requirements):
     committed = _entries(_git(root, "diff", *args, base, head, "--"))
     staged = _entries(_git(root, "diff", "--cached", *args, head, "--"))
     untracked = _entries(_git(root, "ls-files", "--others", "--exclude-standard", "-z"))
+    # 只有生命周期在核对已完成任务时才提供确定的写前、写后字节。
+    # 真实索引、提交、目录和所有其他文件仍从接收方读取。
+    before = {}
+    for name, (previous, written) in (closing or {}).items():
+        path = root / _path(name)
+        _require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1
+                 and not path.stat().st_mode & 0o111 and path.read_bytes() == written)
+        if previous is None and name in untracked:
+            untracked.remove(name)
+        before[name] = previous
     index, worktree, files = {}, [], {}
     index_data = _git(root, "ls-files", "--stage", "-z")
     for row in index_data.split("\0"):
@@ -66,7 +80,13 @@ def capture(root, base, requirements):
         path = root / _path(name)
         _require(path.resolve() == path)
         index[name] = data
-        if path.exists():
+        if name in before:
+            data = before[name]
+            if data is not None and mode == "100644":
+                blob = b"blob %d\0" % len(data) + data
+                if hashlib.new("sha1" if len(oid) == 40 else "sha256", blob).hexdigest() == oid:
+                    continue
+        elif path.exists():
             _require(path.is_file())
             digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
             digest.update(b"blob %d\0" % path.stat().st_size)
@@ -83,7 +103,11 @@ def capture(root, base, requirements):
         selected.update(_path(n) for n in paths)
     for name in sorted(selected):
         _require((root / name).resolve() == root / name)
-        files[name] = identity(root, name)
+        if name in before:
+            data = before[name]
+            files[name] = None if data is None else "f:" + hashlib.sha256(data).hexdigest()
+        else:
+            files[name] = identity(root, name)
     _require(index_data == _git(root, "ls-files", "--stage", "-z"))
     _require(head == _git(root, "rev-parse", "--verify", "HEAD").strip())
     return dict(repo=_fingerprint(common), tree=_fingerprint(root), base=base, head=head,
@@ -135,7 +159,7 @@ def _changes(old, new):
     return delta
 
 
-def evaluate(context, *, root):
+def evaluate(context, *, root, closing=None):
     result = dict(version=1, may_publish=False, independent=False, checks=[], affected=[])
     def finish(status, reason):
         result["status"] = status
@@ -151,7 +175,7 @@ def evaluate(context, *, root):
         result["affected"] = sorted(req)
         old = context["candidate"]
         contract = _contract(context)
-        actual = capture(root, old["base"], req)
+        actual = _capture(root, old["base"], req, closing)
         result["actual"] = actual
         changed = _changes(old, actual)
         local = set(actual["worktree"] + actual["staged"] + actual["untracked"])
