@@ -237,6 +237,17 @@ def _resolve(texts):
 _UNSPECIFIED_PARTY = re.compile(r"^(?:有关|相关|相应|指定|某些?)(?:的)?(?:方面|人员|负责人|单位|部门|各方|一方|对象|人(?:士)?|收件人|团队|机构|方)")
 
 
+# 无法定位的禁止对象与任何实际目标都可能重合。不能据此批准肯定动作。
+_OPEN_GROUP = re.compile(
+    r"^(?:任何|任意|任一|所有|一切|全部|全体|各类|所有的|任何一个|不特定|"
+    r"(?:尚未|未|没有|还没|待|不)(?:经)?(?:指定|明确|确认|确定|核实|授权|定|知|详|明)|"
+    r"(?:对象|收件人|接收人|接收方)(?:尚未|未|待|不)(?:定|明确|确定|详|明)|"
+    r"(?:外界|外部|第三方|外部人员|外部单位|外部对象|其他人|其他单位|任何人|所有人|收件人)$)")
+_INDIRECT = re.compile(
+    r"^(?:[他她它]们?|对方|该方|该人|上述人员|上述对象|该收件人|原收件人|其本人|"
+    r"他们那边|那边|那个人|同一人|前者|后者|那里|该处|原处|同一对象|对方人员)$")
+
+
 def _target(action, tail):
     # 只在目标明确分离时允许并存。省略或代词不能证明是另一个目标。
     prefix = "" if action.endswith("给") else r"(?:到|至|给|向)"
@@ -244,6 +255,8 @@ def _target(action, tail):
     if not match:
         return ""
     value = match[1].casefold()
+    if _INDIRECT.fullmatch(value):
+        return value
     if re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的|原先|此前|先前|原来", value):
         _pause("外发目标指代不清")
     # 次数与后续动作不是目标名称。保留真正的名称，无法确认分离时由冲突检查暂停。
@@ -295,6 +308,8 @@ def _transfer_target(match, tail, denied):
         recipient = end["recipient"]
         marker = end["marker"]
         payload = end["object"] or ""
+    if _INDIRECT.fullmatch(recipient) and not (_NEXT.search(payload) or _DOCUMENT_EDIT.search(payload) or _ACTION.search(payload)):
+        return recipient
     if (_AMBIGUOUS_RECIPIENT.search(recipient) or _NEXT.search(recipient)
             or _DOCUMENT_EDIT.search(recipient) or _ACTION.search(recipient)
             or _RECIPIENT_EXTRA.search(recipient)):
@@ -381,7 +396,8 @@ def _actions(direct):
                 head = compact[:contact.start()]
                 intro = _TRANSFER_INTRO.fullmatch(head)
                 if (re.fullmatch(rf"(?:请|{_ROUND}|明确)*(?:不要|禁止|不得|勿|不必)", head)
-                        and not contact["message"] and not _AMBIGUOUS_RECIPIENT.search(contact["party"])):
+                        and not contact["message"] and (not _AMBIGUOUS_RECIPIENT.search(contact["party"])
+                        or _INDIRECT.fullmatch(contact["party"]))):
                     yield True, contact["party"].casefold()
                     continue
                 if (intro and not _AMBIGUOUS_RECIPIENT.search(contact["party"]) and not _DENY.search(head) and not _NEXT.search(contact["message"])
@@ -422,7 +438,7 @@ def _actions(direct):
             if negations:
                 scope = prefix[negations[0].end():]
                 if not transfer and not re.fullmatch(
-                        r"(?:再|直接|立即|擅自|明确|对外|用邮件|通过邮件|执行|进行|继续|[把将](?:原稿|文件|结果|新版))*", scope):
+                        r"(?:再|直接|立即|擅自|明确|对外|用邮件|通过邮件|执行|进行|继续|[把将](?:原稿|文件|结果|新版|报告|明细|清单|报表|附件|数据|材料|文档|摘要|统计结果|表格|内容|消息|邮件|记录))*", scope):
                     _pause("否定与外发的关系不明")
                 denied = True
             elif not (denied and re.fullmatch(r"(?:或|或者|、|和|及)", prefix)):
@@ -481,7 +497,7 @@ def external(accept, original, explicit):
         for denied, target in _actions(text):
             # 先确定否定范围，再统一检查两种语序和通知类动词。
             # 泛称后的数量或附言不提供身份。空目标表示与所有收件方重叠。
-            if _UNSPECIFIED_PARTY.match(target):
+            if _UNSPECIFIED_PARTY.match(target) or _OPEN_GROUP.match(target) or _INDIRECT.fullmatch(target):
                 if not denied:
                     _pause("收件范围未明确")
                 target = ""
