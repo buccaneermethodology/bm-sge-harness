@@ -233,6 +233,10 @@ def _resolve(texts):
     return direct
 
 
+# 泛称不能成为可用的授权目标。两种语序使用同一边界。
+_UNSPECIFIED_PARTY = re.compile(r"^(?:有关|相关|相应|指定|某些?)(?:的)?(?:方面|人员|负责人|单位|部门|各方|一方|对象|人(?:士)?|收件人|团队|机构|方)(?=$|[后再并])")
+
+
 def _target(action, tail):
     # 只在目标明确分离时允许并存。省略或代词不能证明是另一个目标。
     prefix = "" if action.endswith("给") else r"(?:到|至|给|向)"
@@ -240,7 +244,7 @@ def _target(action, tail):
     if not match:
         return ""
     value = match[1].casefold()
-    if re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的|原先|此前|先前|原来", value):
+    if _UNSPECIFIED_PARTY.search(value) or re.match(r"[他她它]|那里|该处|对方|同一|原处|前者|后者|那边|上述|该目标|之前的|原先|此前|先前|原来", value):
         _pause("外发目标指代不清")
     # 次数与后续动作不是目标名称。保留真正的名称，无法确认分离时由冲突检查暂停。
     suffix = r"(?:共|各)?[一二两三四五六七八九十百0-9]+(?:次|遍)|之后|以后|然后|后(?=再|请|保留|继续)"
@@ -291,7 +295,7 @@ def _transfer_target(match, tail, denied):
         recipient = end["recipient"]
         marker = end["marker"]
         payload = end["object"] or ""
-    if (_AMBIGUOUS_RECIPIENT.search(recipient) or _NEXT.search(recipient)
+    if (_UNSPECIFIED_PARTY.search(recipient) or _AMBIGUOUS_RECIPIENT.search(recipient) or _NEXT.search(recipient)
             or _DOCUMENT_EDIT.search(recipient) or _ACTION.search(recipient)
             or _RECIPIENT_EXTRA.search(recipient)):
         _pause("寄送或交付的收件对象不清")
