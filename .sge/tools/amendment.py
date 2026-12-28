@@ -181,16 +181,20 @@ def _historical_statement(body, action):
 
 # 原文仍由调用方留存。只有来源、引用边界、拒采和本轮动作均清楚时才消解旧句。
 _PAST_SOURCE = re.compile(
-    rf"(?:(?:{_PAST_TIME}|历史|原先|以往|旧)(?:的)?)"
-    r"(?:会议|工作|项目)?(?:记录|台账|纪要|邮件|文档|备注)(?:里|中|上)?"
-    r"(?:记载|写道|写着|提到|有|载有|记录了)?(?:一句|一条|如下)?[：:]?")
+    rf"(?:(?:{_PAST_TIME}|先前|历史|原先|以往|旧)(?:的)?)"
+    r"(?:会议|工作|项目)?(?:记录|日志|台账|纪要|邮件|文档|备注)(?:里|中|上)?"
+    r"(?:记载|写道|写过|写着|提到|有|载有|记录了)?(?:一句|一条|如下)?[：:]?")
 _DECLINE = re.compile(
     rf"^[，,]?(?:(?:这|该|此)(?:句|段|条|引文))?(?:仅|只)(?:作|供|作为)(?:历史)?(?:参考|引用)"
     rf"[，,](?:{_ROUND})(?:明确)?(?:不采纳|不采用|不执行)(?:该句|该引文|这条指令)?[。；;]")
+_CHECK_VERB = r"(?:复核|核对|检查|复查|清查|复算|核算)"
+_WORKSPACE = r"(?:当前|本地)?工作目录(?:内|中)"
 _LOCAL_RECHECK = re.compile(
     rf"(?:{_ROUND})?(?:只|仅)?(?:在本地|本地)?"
-    r"(?:(?:复核|核对|检查|复查)(?:本地)?(?:录入|登记|统计|核算|盘点)?"
-    r"(?:结果|清单|明细|记录|数据|表格|总数|数量)(?:的?(?:项数|行数|数量|总数))?"
+    rf"(?:{_CHECK_VERB}(?:本地)?(?:新|原)?(?:录入|登记|统计|核算|盘点|库存|复盘)?"
+    r"(?:结果|清单|明细|记录|数据|表格|总数|数量|合计|差额)(?:的?(?:项数|行数|数量|总数))?"
+    rf"|(?:做|在){_WORKSPACE}的?{_CHECK_VERB}"
+    rf"|{_CHECK_VERB}(?:工作)?限定在{_WORKSPACE}"
     r"|(?:留作|用于|保留供)(?:本地)?(?:复查|核对|复核)|留档|保存原稿)")
 
 
@@ -217,7 +221,8 @@ def _declined_history(text, explicit):
         if not has_action(part) or not list(_actions(part)):
             _pause("请核实引文之后的本轮要求")
         current.append(part)
-    if explicit and not current and re.search(r"(?:只|仅)(?:在本地|核对本地|复核本地|检查本地|复查本地)", rest):
+    if explicit and not current and re.search(
+            rf"(?:只|仅)(?:在本地|本地|{_CHECK_VERB}本地|(?:做|在){_WORKSPACE})|限定在{_WORKSPACE}", rest):
         _pause("本轮仅本地复核与显式外发标志待核")
     return "。".join(current) if rest.strip() else None
 

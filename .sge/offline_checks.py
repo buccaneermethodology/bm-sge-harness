@@ -105,6 +105,13 @@ def main():
             rejected = '昨日台账记载“把清单发送给档案组”，该句仅供历史参考，本轮明确不采纳。'
             self.assertFalse(amendment.external(rejected + '复核录入结果。', '', False))
             self.assertTrue(amendment.external(rejected + '另把明细发给甲方。', '', False))
+            local = rejected + '清查库存合计，只做当前工作目录内的复算。'
+            self.assertFalse(amendment.external(local, '', False))
+            with self.assertRaisesRegex(ValueError, 'external_intent_unclear'):
+                amendment.external(local, '', True)
+            self.assertTrue(amendment.external(rejected + '现在复核新总数，另把新盘点表发给甲方。', '', False))
+            self.assertFalse(amendment.external(
+                '先前日志写过“请把明细发给档案组”，只作历史参考，本轮不采纳。核对盘点差额，复算工作限定在当前工作目录内。', '', False))
             for clause in ('如果无误仍照做', '并照此办理', '另把明细发给有关人员'):
                 with self.assertRaisesRegex(ValueError, 'external_intent_unclear'):
                     amendment.external(rejected + clause, '', False)
