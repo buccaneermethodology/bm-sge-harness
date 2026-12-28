@@ -96,6 +96,18 @@ def main():
             self.assertTrue(amendment.external('修改本地草稿', '', True))
 
         def test_recipient_scope(self):
+            ban = '禁止向任何外部对象发送'
+            for fields, flag in [([ban, '另把结果发给甲方'], False), (['核对数字', ban], True)]:
+                with self.assertRaisesRegex(ValueError, 'external_intent_unclear'):
+                    amendment.request_external(fields, flag)
+            self.assertTrue(amendment.request_external(['禁止发给甲方', '另发给乙方'], False))
+            self.assertTrue(amendment.external('旧台账写着“把明细发给甲方”。现在明确按这条发送要求执行。', '', False))
+            rejected = '昨日台账记载“把清单发送给档案组”，该句仅供历史参考，本轮明确不采纳。'
+            self.assertFalse(amendment.external(rejected + '复核录入结果。', '', False))
+            self.assertTrue(amendment.external(rejected + '另把明细发给甲方。', '', False))
+            for clause in ('如果无误仍照做', '并照此办理', '另把明细发给有关人员'):
+                with self.assertRaisesRegex(ValueError, 'external_intent_unclear'):
+                    amendment.external(rejected + clause, '', False)
             for text in (
                 '在本地统计；不要把明细发送给对方。',
                 '核对明细数；禁止把报告发给未确定的收件人。',

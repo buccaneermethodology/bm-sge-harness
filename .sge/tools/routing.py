@@ -88,7 +88,7 @@ def high_risk(goal):
 
 
 def route(project, source, skills, work, goal="", high=False, external=False, extra=None, signals=(), criteria=(),
-          inherited=()):
+          inherited=None):
     policy = load(source / ".sge/routing.json")
     table = policy["work"]
     intent = orchestration.intake(goal)
@@ -96,7 +96,7 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     for criterion in criteria:
         facts.update({k:True for k,v in orchestration.intake(criterion)["facts"].items() if v})
     # 按接收端判据逐项核对交接原文。只补本地专项，不复用发送方的选择、权限或通过结论。
-    for text in inherited:
+    for text in inherited or ():
         observed = orchestration.intake(text)["facts"]
         for key in ("finding", "generated_artifact"):
             facts[key] |= observed[key]
@@ -123,11 +123,17 @@ def route(project, source, skills, work, goal="", high=False, external=False, ex
     extra = extra or {}
     delegate = facts["delegated_topology_required"] or extra.get("delegated_topology_required", False)
     facts["delegated_topology_required"] = delegate
+    external_flag = external
     external = bool(external or facts["external"] or "external" in kinds or extra.get("external_release"))
     # 对新委托与原号追加使用同一外发判据。缺少外发线索时，普通指代仍按原入口处理。
-    for text in dict.fromkeys((goal, *criteria)):
-        if text and amendment.has_action(text):
-            external = amendment.external(text, "", False) or external
+    # 新委托入口显式传入交接清单（可为空）。旧任务接续不重新解释已登记的标志。
+    if inherited is not None:
+        requested = amendment.request_external((goal, *criteria), bool(external_flag))
+        external = requested or external
+    else:
+        for text in dict.fromkeys((goal, *criteria)):
+            if text and amendment.has_action(text):
+                external = amendment.external(text, "", False) or external
     facts["external"] = external
     high = bool(
         high

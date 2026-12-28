@@ -179,11 +179,60 @@ def _historical_statement(body, action):
             and _HISTORICAL_TAIL.fullmatch(tail) is not None)
 
 
-def _resolve(texts):
+# 原文仍由调用方留存。只有来源、引用边界、拒采和本轮动作均清楚时才消解旧句。
+_PAST_SOURCE = re.compile(
+    rf"(?:(?:{_PAST_TIME}|历史|原先|以往|旧)(?:的)?)"
+    r"(?:会议|工作|项目)?(?:记录|台账|纪要|邮件|文档|备注)(?:里|中|上)?"
+    r"(?:记载|写道|写着|提到|有|载有|记录了)?(?:一句|一条|如下)?[：:]?")
+_DECLINE = re.compile(
+    rf"^[，,]?(?:(?:这|该|此)(?:句|段|条|引文))?(?:仅|只)(?:作|供|作为)(?:历史)?(?:参考|引用)"
+    rf"[，,](?:{_ROUND})(?:明确)?(?:不采纳|不采用|不执行)(?:该句|该引文|这条指令)?[。；;]")
+_LOCAL_RECHECK = re.compile(
+    rf"(?:{_ROUND})?(?:只|仅)?(?:在本地|本地)?"
+    r"(?:(?:复核|核对|检查|复查)(?:本地)?(?:录入|登记|统计|核算|盘点)?"
+    r"(?:结果|清单|明细|记录|数据|表格|总数|数量)(?:的?(?:项数|行数|数量|总数))?"
+    r"|(?:留作|用于|保留供)(?:本地)?(?:复查|核对|复核)|留档|保存原稿)")
+
+
+def _declined_history(text, explicit):
+    quotes = list(_QUOTE.finditer(text))
+    if len(quotes) != 1:
+        return None
+    quote = quotes[0]
+    before = re.sub(r"\s+", "", text[:quote.start()])
+    body = quote[0][1:-1]
+    after = text[quote.end():].strip()
+    decline = _DECLINE.match(after)
+    if not decline or not _PAST_SOURCE.fullmatch(before) or not _ACTION.search(body):
+        return None
+    if re.search('[“”「」『』"‘’]', body + after):
+        _pause("引文边界不清")
+    rest = after[decline.end():]
+    if _DO.search(rest) or _UNCLEAR.search(rest):
+        _pause("拒采后又有执行指示")
+    current = []
+    for part in _clauses(rest):
+        if not part or _LOCAL_RECHECK.fullmatch(part):
+            continue
+        if not has_action(part) or not list(_actions(part)):
+            _pause("请核实引文之后的本轮要求")
+        current.append(part)
+    if explicit and not current and re.search(r"(?:只|仅)(?:在本地|核对本地|复核本地|检查本地|复查本地)", rest):
+        _pause("本轮仅本地复核与显式外发标志待核")
+    return "。".join(current) if rest.strip() else None
+
+
+def _resolve(texts, explicit=False):
     """分项与原话共享引文候选。先取直接要求，再解析回指，避免按时态猜测。"""
     direct, candidates = [], set()
     unmarked = quoted = unresolved_quote = False
     for text in texts:
+        current = _declined_history(text, explicit)
+        if current is not None:
+            if len(set(texts)) != 1:
+                _pause("原话与分项的引文拒采范围待核")
+            direct.append(current)
+            continue
         parts, cursor = [], 0
         for match in _QUOTE.finditer(text):
             left = text[cursor:match.start()]
@@ -203,6 +252,12 @@ def _resolve(texts):
                 parts.extend((left, body))
             else:
                 source = _SOURCE.search(clause)
+                # 一个明确指向该句的当轮执行要求仍由原采纳判据处理。
+                if (_PAST_SOURCE.fullmatch(clause.strip()) and len(list(_QUOTE.finditer(text))) == 1
+                        and re.fullmatch(rf"[。；;，,]?{_ROUND}明确按(?:这|该)(?:条|句)发送要求执行[。.]?", text[cursor:].strip())):
+                    # “发送要求”在此是采纳的宾语，不能再解释为第二个发送动作。
+                    source = True
+                    text = text[:cursor] + "。执行这条指令。"
                 action = _ACTION.search(body)
                 if not action and _RECIPIENT_CUE.search(body):
                     _pause("引文有未解析的收件关系")
@@ -482,9 +537,8 @@ def has_action(text):
     return bool(_ACTION.search(text) or _RECIPIENT_CUE.search(text))
 
 
-def external(accept, original, explicit):
+def _collect(accept, original, explicit, send, forbid):
     """分项与原话均能提出要求。显式风险不能因一段文字自动降级。"""
-    send, forbid = set(), set()
     texts = [text for text in (accept, original) if text]
     if not any(has_action(text) for text in texts):
         # 只有回指、没有可核对的原文时，不能凭空排除对外义务。
@@ -493,7 +547,7 @@ def external(accept, original, explicit):
             if any(_DO.search(c) for c in _BOUNDARY.split(direct)) and _adoption(direct, False):
                 _pause("未提供被采纳的原文")
         return explicit
-    for text in _resolve(texts):
+    for text in _resolve(texts, explicit):
         for denied, target in _actions(text):
             # 先确定否定范围，再统一检查两种语序和通知类动词。
             # 泛称后的数量或附言不提供身份。空目标表示与所有收件方重叠。
@@ -502,8 +556,27 @@ def external(accept, original, explicit):
                     _pause("收件范围未明确")
                 target = ""
             (forbid if denied else send).add(target)
+    return
+
+
+def _check_overlap(send, forbid, explicit):
     # 目标缺失或一个是另一个的前缀，都不足以证明二者互不相干。
     overlap = any(a.startswith(b) or b.startswith(a) for a in send for b in forbid)
     if forbid and (explicit or overlap):
         _pause("外发要求或显式外发标志与禁令存在冲突")
     return explicit or bool(send)
+
+
+def external(accept, original, explicit):
+    send, forbid = set(), set()
+    _collect(accept, original, explicit, send, forbid)
+    return _check_overlap(send, forbid, explicit)
+
+
+def request_external(fields, explicit):
+    # 分字段解读，不能让上一条的历史标记吞掉下一项，也不能把推断的发送当作显式标志。
+    send, forbid = set(), set()
+    for text in dict.fromkeys(fields):
+        if text and has_action(text):
+            _collect(text, "", explicit, send, forbid)
+    return _check_overlap(send, forbid, explicit)
