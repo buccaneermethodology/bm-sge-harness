@@ -101,6 +101,7 @@ def parser():
         op.add_argument("--id",required=True)
         if name == "receive":
             op.add_argument("--actor",required=True)
+    p.add_argument("--local-item", action="append", help="混合任务中的纯本地项，例如 R1")
     p.add_argument("--builder", required=True)
     p.add_argument("--accept", action="append", help="每个独立验收项重复一次")
     p.add_argument("--source", default="首次任务要求")
@@ -128,6 +129,7 @@ def parser():
         elif name == "record":
             entry.add_argument("--item", required=True)
             entry.add_argument("--fact", action="store_true", help="本次证据明确使用 sge_fact_v1，见 JOURNAL.md")
+            entry.add_argument("--github-readback",action="store_true",help="仅核实已获授权的 GitHub 分支交付结果")
             entry.add_argument("--outcome", choices=("passed", "failed", "blocked"), required=True)
             for field in ("entry", "input", "observed", "evidence"):
                 entry.add_argument("--" + field, required=True)

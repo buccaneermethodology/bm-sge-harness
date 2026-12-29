@@ -29,6 +29,50 @@ def layers(root, base):
     return data
 
 
+def untracked_history(candidates, layers, snapshot, baselines=None):
+    """核对同路径回执与开工时的文件状态。仅解释工作区留存，不建立交付归属。"""
+    files = set(layers["untracked"])
+    for name in ("committed", "staged", "unstaged", "intermediate_protected"):
+        files.difference_update(layers[name])
+    by_path = {}
+    for sid in sorted(candidates, key=lambda key: int(key[2:])):
+        for path in candidates[sid].keys() & snapshot.keys():
+            by_path.setdefault(path, []).append(sid)
+    retained, conflicts = {}, {}
+    for path, ids in sorted(by_path.items()):
+        # 只接受唯一值或可由开工摘要连续串起的单链，不推测并行任务先后。
+        values = {candidates[i][path] for i in ids}
+        remaining = set(values)
+        for sid in ids:
+            old = (baselines or {}).get(sid,{}).get(path)
+            if old != candidates[sid][path]:
+                remaining.discard(old)
+        latest = next((i for i in ids if candidates[i][path] in remaining),None)
+        cursor = candidates[latest][path] if latest else None
+        seen = set()
+        unique = len(values)==1
+        while cursor in values:
+            seen.add(cursor)
+            values.remove(cursor)
+            parents = {(baselines or {}).get(i,{}).get(path) for i in ids if candidates[i][path]==cursor}
+            if len(parents)!=1:
+                if not unique:
+                    latest = None
+                break
+            cursor = parents.pop()
+            if not unique and cursor in seen:
+                latest = None
+                break
+        value = snapshot[path]
+        if (latest and len(remaining)==1 and not values and path in files and not changes.protected(path) and isinstance(value, str)
+                and value.startswith(("f:", "x:")) and candidates[latest][path] == value):
+            retained[path] = dict(matched=latest, history=ids, identity=value)
+        else:
+            for sid in ids:
+                conflicts.setdefault(sid, []).append(path)
+    return retained, conflicts
+
+
 def host_data(root):
     return ledger(root) if os.getenv("SGE_COMPAT_LEDGER") else {}
 
@@ -82,16 +126,21 @@ def verifier(source):
 
 
 # 已发行规则组合，只用于辨识旧记录，不授予当前验收或路径所有权。
+PATCH_RULES = "0af066b825f6ea2b90dbd110f4bc3384100e04c49f31d1594a56b7838905dabb"
+PATCH_VERIFIER = "d72538a75dfd04b0b3137da8891437b0560e0e6e989778fbf862d47bb6e95158"
 RELEASES = {'1b8e33aaa18e7343d252d0919399c178896d366629d58f9e075ff2681ac49605': '0.5.0',
  '850e89e4ce6706e77140fc0d5143b374d414b6654d168daae68b94d3744681a3': '0.6.0',
  '9beacd78e8624a9f959a6f62f0e38d377be35995e5a060b78c21c1d669443bd8': '0.10.0',
  'b0fb73f4328813093b5932c513577bd3eaa879276f300995a049350c5a6cd315': '0.7.0',
  'd0997e8e7641a9650121aaef13d072385b4c22d70d638f1e5228d814eaa5ab03': '0.8.0',
- 'dc5c852afbaa83b43d6e84ba5525949ca58faf7ee792893ad28ca14451580f0d': '0.9.0'}
+ 'dc5c852afbaa83b43d6e84ba5525949ca58faf7ee792893ad28ca14451580f0d': '0.9.0',
+ PATCH_RULES: '0.10.1'}
 PREVIOUS = "5ab554840f78aae95657c66570879483308d621f8be6f2405976468cb789febd"
 
 
 def previous(record, host):
+    if record["rules"] == PATCH_RULES and record.get("verifier") != PATCH_VERIFIER:
+        return False
     return record["id"] not in host.get("history", {}) and record["rules"] in RELEASES
 
 

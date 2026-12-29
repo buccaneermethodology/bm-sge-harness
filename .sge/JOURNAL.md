@@ -174,3 +174,17 @@ resume 和 handoff 的 handoff_details 列出当前原号、原项目恢复命�
 仅限普通、本地、能逐件恢复的清理。执行者保留原号和首次分类。受信宿主在项目外核实委托、独立复核原件、恢复前的归档和当前工作目录，按当前开工、事件链、工具代次和真实差异，在 SGE_COMPAT_LEDGER 的 cleanup_reclassifications 登记独立意见。具体字段与拒绝条件见 [核对入口](tools/cleanup_classification.py)。执行者不得自行选择或填写证明。
 
 运行 `python3 .sge/sge.py reclassify --id S-001` 时换成真实编号。只有已核实的可恢复清理可免交无关的产品源码差异。原始验收、独立审查、首败与同例复验仍须完成。产品修复、正式扩项、外部操作及高风险事项不可使用此例外。撤销或归档变化后须重新核对。
+
+## 混合交付和 GitHub 分支结果（v0.10.2）
+
+先核对用户真实授权及是否撤销。新任务含本地检查和远端交付时，在 start 使用
+`--external --level local --accept 本地核验版本 --accept 回读远端提交 --local-item R1 --authorization '用户本次明确授权推送至org/project:refs/heads/main' --target org/project:refs/heads/main`。
+授权说明须逐字使用“用户本次明确授权推送至”加完整目标，只有确实得到授权且仍有效才能填写。工具无法鉴别授权人。分支结果用“回读远端提交”或“核对远端提交”。纯本地项用“本地核验版本”“本地检查”“本地提交”“本地验证”“本地测试”或“离线检查”。额外条件单列验收，保留原始要求。逐项重复 --local-item，只标纯本地要求。未指定时沿用原行为。已有任务不改开工记录。
+
+R1 照常记录。R2 只要求确认已经交付的分支结果时，保留真实 JSON 回执
+`{"target":"org/project:refs/heads/main","ref":"refs/heads/main","commit":"完整提交号","ls_remote":"完整提交号\trefs/heads/main"}`
+（JSON 中用 \t 表示制表符），在 record --outcome passed 时加 --github-readback。
+工具以 origin 和 gh api 查询 GitHub，关单前再次核对。需要可访问目标的 Git、gh 及网络。
+缺少明确授权、目标不符、远端变化或查询失败时保留待核，失败与同例复验分别留证。
+历史回放离线核对。回读仅反映当时的分支结果，不能证明推送人、操作方式或授权有效期。
+要求证明推送过程、部署、发版等仍走原证明流程。不要为补证重复推送。

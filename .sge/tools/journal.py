@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import scope as trace_scope, fact_review
-from . import action_proof, amendment, orchestration, board, inventory, routing, changes, cleanup_classification
+from . import github_delivery, action_proof, amendment, orchestration, board, inventory, routing, changes, cleanup_classification
 from .common import digest, encoded, load, require, safe, unique, write
 
 LEVELS = ("local", "snapshot", "index", "commit", "remote")
@@ -61,6 +61,10 @@ def initial(args, route, baseline):
     plan = dict(version=1, case_tracking=True, stage=args.stage, source=args.source, counterexample=args.counterexample,
                 level=args.level, criteria=args.accept, predecessor=None,
                 authorization=args.authorization, target=args.target)
+    if getattr(args,"local_item",None):
+        require(not args.from_handoff,"local_items_not_for_handoff")
+        plan["local_items"] = args.local_item
+        github_delivery.local_items(plan,route["external"])
     require(filled(*args.accept, args.source) and (not args.stage or filled(args.stage)),
             "incomplete_contract")
     require(not args.counterexample or filled(args.counterexample), "invalid_counterexample")
@@ -106,7 +110,8 @@ def scope(record):
             and "\n".join(plan["criteria"]) == record["accept"], "original_requirements_changed")
     require((plan["level"] not in ("index", "commit", "remote") or record["route"]["high"])
             and (plan["level"] != "remote" or record["route"]["external"]), "incorrect_risk_level")
-    items = {f"R{i}": item(v, plan["source"], record["builder"], plan["level"], plan["counterexample"], external=record["route"]["external"])
+    local = github_delivery.local_items(plan,record["route"]["external"])
+    items = {f"R{i}": item(v, plan["source"], record["builder"], plan["level"], plan["counterexample"], external=record["route"]["external"] and f"R{i}" not in local)
              for i, v in enumerate(plan["criteria"], 1)}
     if record.get("origin_kind") == "manual":
         for key, group in (("M", "checks"), ("F", "failures")):
@@ -151,6 +156,9 @@ def authority(dest, record, items, key):
 
 def apply(dest, record, items, event, root=None):
     kind = event["kind"]
+    if github_delivery.KEY in event:
+        require(kind=="record" and event["outcome"]=="passed" and action_proof.KEY not in event
+                and items.get(event["item"],{}).get("external"),"github_readback_unexpected")
     if action_proof.KEY in event:
         require(kind == "record" and event["outcome"] == "passed"
                 and items.get(event["item"], {}).get("external"), "action_proof_unexpected")
@@ -259,6 +267,9 @@ def apply(dest, record, items, event, root=None):
             if target["external"]:
                 if action_proof.KEY in event:
                     action_proof.replay(record, target, event)
+                elif github_delivery.KEY in event:
+                    require(event.get("authority")==authority(dest,record,items,key),"authority_reference_changed")
+                    github_delivery.verify(record,target,event,safe(dest,name),event[github_delivery.KEY])
                 else:
                     # 仅回读旧事件，按写入时的旧格式检查引用。
                     require(event.get("authority") == authority(dest, record, items, key),
@@ -395,11 +406,20 @@ def append(root, dest, record, args, state):
         if "revision" in event:
             require(not event["verification"]["invalid"],
                     "scope_source_unverified: 核验期间来源变化，请受信宿主重核后再同步")
+    readback = getattr(args,"github_readback",False)
+    if readback:
+        require(args.command=="record" and args.outcome=="passed"
+                and state["items"].get(args.item,{}).get("external"),"github_readback_unexpected")
     if args.command == "record" and args.outcome == "passed":
         target = state["items"].get(args.item, {})
         if target.get("external"):
             require(target["status"] not in ("replaced", "deferred"), "inactive_requirement: " + args.item)
-            event["authority"], event[action_proof.KEY] = action_proof.create(root, dest, record, target, event)
+            if readback:
+                event["authority"] = authority(dest,record,state["items"],args.item)
+                event[github_delivery.KEY] = github_delivery.verify(
+                    record,target,event,safe(dest,event["evidence"]),None,root)
+            else:
+                event["authority"], event[action_proof.KEY] = action_proof.create(root, dest, record, target, event)
     apply(dest, record, state["items"], event, root)
     if record.get("scope_version")==2:
         pending = {k:v for k,v in state["items"].items() if v["status"] not in ("passed","deferred","replaced")}
@@ -445,6 +465,14 @@ def validate_targets(root, dest, record, state, historical=False):
               if event["kind"] == "record" and event["outcome"] == "passed"}
     for key, target in state["items"].items():
         if target["status"] != "passed":
+            continue
+        if github_delivery.KEY in passes.get(key,{}):
+            path = safe(dest,target["evidence"])
+            if historical:
+                changes.git(root,"merge-base","--is-ancestor",load(path)["commit"],"HEAD")
+            else:
+                github_delivery.verify(record,target,passes[key],path,passes[key][github_delivery.KEY],root)
+                github_delivery.live(root,target["target"],load(path)["commit"])
             continue
         if target["external"] and not historical:
             require(action_proof.KEY in passes.get(key, {}),
@@ -980,6 +1008,9 @@ def pages(record, state, final=None):
         assessment = final.get("assessment", {}) if final else {}
         if final and not assessment:
             end += ["", "未保存专项判断原件，是否触发未知。"]
+        for entry in state["events"]:
+            if github_delivery.KEY in entry:
+                end += ["", f'{entry["item"]} 在 {entry[github_delivery.KEY]["checked_at"]} 核对 Git 与 GitHub 的分支结果。仅确认当时的提交，不证明推送方式，也不授予后续权限。']
         if assessment:
             end += ["", "## 专项触发和未触发依据", "",
                     "以下内容来自收尾时保存的事实分类和专项检查记录。规则条件说明这份记录为何将专项列为要求或不要求；事实字段具体为何取该值，若原件未说明，仍标作未知。", "",

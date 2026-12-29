@@ -807,6 +807,8 @@ def active(project, source, skills, config, args, identities):
     verify_pages(dest, rec, rows[sid][1])
     return dict(id=sid,current_scope=journal.display(rec, state, boundary),boundary=boundary, status="done", candidate=actual, kb=kb, requested_scope="task",
                 global_verified=False,global_status="blocked" if gaps else "not_checked",global_blockers=gaps,
+                claim=f"仅本项已关单。相对开工时的工作区有 {len(actual)} 个交付差异。"
+                      "原有未跟踪文件未改变时不计入。提交状态和全局遗留问题请另查 check。",
                 independent_review=final["independent_review"], assessment=final.get("assessment", {"status":"历史记录不足"}),
                 may_publish=False)
 
@@ -864,6 +866,8 @@ def check(project, source, skills, config, base, ci=False):
             }
             require(old.keys() <= rows.keys(), "removed_registration")
     fact_checks = {}
+    historical_candidates = {}
+    historical_baselines = {}
     def evaluate(sid,row):
         dest, record = record_for(project, sid, row)
         prefix = changes.BATCH + "Goal-" + sid + "/"
@@ -930,7 +934,12 @@ def check(project, source, skills, config, base, ci=False):
         verdict = history.verify(project,source,skills,config,rows,sid,host,upgrades,state,final,record,row,dest)
         decisions[sid].update(verdict)
         if verdict["history"] == "recorded":
-            require(not set(final["candidate"]).intersection(inspected), "historical_path_touched: "+sid)
+            # 所有旧原件核完后再统一比对，避免先看到旧值就误判后续同路径版本。
+            if sid in old:
+                historical_candidates[sid] = final["candidate"]
+                historical_baselines[sid] = record["baseline"]["existing"]
+            else:
+                require(not set(final["candidate"]).intersection(inspected), "historical_path_touched: "+sid)
             excluded[sid] = verdict["reason"]
             return
         new = set(verdict["owned"]).intersection(actual)
@@ -967,6 +976,12 @@ def check(project, source, skills, config, base, ci=False):
                                      previous["candidate"],[prior["builder"]]):
                     excluded[sid] = "已核与本区间无关，保留全局缺口"
                     del blockers[sid]
+    retained, conflicts = history.untracked_history(historical_candidates, layers, snapshot, historical_baselines)
+    for sid, paths in conflicts.items():
+        reason = "historical_path_touched: " + sid + " " + "、".join(paths)
+        decisions[sid].update(current="blocked", reason=reason, conflicting_paths=paths)
+        excluded.pop(sid, None)
+        blockers[sid] = reason
     for sid in pending:
         blockers[sid] = "pending_tasks: "+sid
     # 现时适用性另列，不丢弃已有历史、失败或区间独核结果。
@@ -982,7 +997,7 @@ def check(project, source, skills, config, base, ci=False):
         if p.startswith(changes.BATCH) and not changes.protected(p):
             require(p.split("/")[2] in {"Goal-" + x for x in rows}, "orphan: " + p)
             continue
-        if p not in owners and not (changes.light_edit(project,p,ref)
+        if p not in owners and p not in retained and not (changes.light_edit(project,p,ref)
                 and not subject(p,config["high_risk_paths"] + config["knowledge_required_paths"])):
             blockers[p] = "untracked_work: "+p
     for p in layers["intermediate_protected"]:
@@ -1000,13 +1015,17 @@ def check(project, source, skills, config, base, ci=False):
                 requested_scope="ci" if ci else "range" if scoped else "global",
                 mode="range" if base else "working_tree",base=ref,head=head,layers=layers,
                 completed=completed,verified_tasks=completed,manual_open=manual_open,stages=stages,
-                historical_not_reverified=carried,
+                historical_not_reverified=carried, historical_untracked=retained,
+                history_notice=f"有 {len(retained)} 个未跟踪文件与旧结项记录一致，仅列为历史留存，不计入本次交付。"
+                               "暂存、提交和实际覆盖仍须核对归属。",
                 warnings=board.warnings(lines,rows),ownership=owners,inspected=sorted(inspected),
                 per_task=decisions,blockers=blockers,global_blockers=global_gaps,
                 global_status="blocked" if global_gaps else "not_requested" if scoped else "history_not_reverified" if carried else "verified",
                 global_verified=not scoped and not global_gaps and not carried,may_publish=False,
                 included=included,excluded=excluded,uncovered=["区间外的全局放行"] if scoped else [],
-                claim="仅覆盖所列机器证据和变更。人工在办未验收，独立验收和对外权限另判。")
+                claim=("本次检查仍有阻断，请按 blockers 核对。已关单任务的单项结果仍须按各自证据理解。"
+                       if blockers else "仅覆盖所列机器证据和变更。")
+                      + "人工在办未验收，独立验收和对外权限另判。")
 
 
 def overview(project, source, skills, config):

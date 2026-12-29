@@ -456,3 +456,45 @@ class LegacyDecision(unittest.TestCase):
         self.assertTrue(history.previous(record, {}))
         self.assertFalse(history.previous(record, {"history":{"S-001":{}}}))
         self.assertFalse(history.previous(dict(record,rules="unknown"), {}))
+
+
+class UntrackedHistory(unittest.TestCase):
+    def setUp(self):
+        self.layers = dict(committed=[], staged=[], unstaged=[], intermediate_protected=[], untracked=["a", "b"])
+        self.candidates = {"S-010":{"a":"f:new"}, "S-009":{"a":"f:old","b":"x:copy"}}
+
+    def test_latest_receipt_is_not_ownership(self):
+        notes, conflicts = history.untracked_history(self.candidates, self.layers, {"a":"f:new","b":"x:copy","c":"f:new"})
+        self.assertIn("S-009",conflicts)
+        notes, conflicts = history.untracked_history(self.candidates,self.layers,{"a":"f:new","b":"x:copy"},{"S-010":{"a":"f:old"}})
+        self.assertEqual(conflicts, {})
+        self.assertEqual(set(notes), {"a","b"})
+        self.assertEqual(notes["a"],dict(matched="S-010",history=["S-009","S-010"],identity="f:new"))
+
+    def test_ambiguous_order(self):
+        for pairs in (("AC","AB","BA"),("AC","BA","DA")):
+            receipts = {f"S-{i:03d}":{"a":"f:"+pair[1]} for i,pair in enumerate(pairs,1)}
+            starts = {f"S-{i:03d}":{"a":"f:"+pair[0]} for i,pair in enumerate(pairs,1)}
+            notes, conflicts = history.untracked_history(receipts,self.layers,{"a":"f:C"},starts)
+            self.assertFalse(notes)
+            self.assertEqual(set(conflicts),set(receipts))
+
+    def test_old_value_new_value_and_mode_drift(self):
+        for value in ("f:old","f:changed","x:new",None):
+            with self.subTest(value=value):
+                notes, conflicts = history.untracked_history(self.candidates,self.layers,{"a":value})
+                self.assertFalse(notes)
+                self.assertEqual(conflicts,{"S-009":["a"],"S-010":["a"]})
+
+    def test_other_layers_are_not_untracked(self):
+        for layer in ("committed","staged","unstaged","intermediate_protected"):
+            with self.subTest(layer=layer):
+                notes, conflicts = history.untracked_history(self.candidates,{**self.layers,layer:["a"]},{"a":"f:new"})
+                self.assertFalse(notes)
+                self.assertIn("S-010",conflicts)
+
+    def test_control_files_and_links_never_waived(self):
+        values = {"AGENTS.md":"f:file","link":"link:target"}
+        notes, conflicts = history.untracked_history({"S-001":values},dict(self.layers,untracked=list(values)),values)
+        self.assertFalse(notes)
+        self.assertEqual(conflicts["S-001"],sorted(values))
