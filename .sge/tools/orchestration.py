@@ -244,7 +244,7 @@ def _intent(text):
         r"仅引用|历史引用|只引用|不要|禁止修改|不得|不改变|不修改", s))
 
 
-FINDING_VERSION = 5
+FINDING_VERSION = 6
 
 
 def _amendment_text(text, event, record):
@@ -357,6 +357,25 @@ def _evaluation_label(match, version):
     return " "
 
 
+def semantic_judgment(text):
+    actions = re.compile(
+        r"逐(?:段|条|项|句).{0,12}(?:核对|核实|解读|分析|对比|比对|判断|解释|比较|梳理|评估|审查)"
+        r"|(?:理解|解释|研判|解读|权衡|判断|推断|归纳|评估|分析|梳理|对照|比较|对比|提炼|总结|综合|核定|界定|厘清|设计|评审|审查|审阅|复盘|整理|汇总)"
+        r".{0,20}(?:语义|原意|含义|冲突|矛盾|差异|依据|证据|边界|规则|策略|要求|义务|条款|范围|职责|需求|风险|决策|结论|报告|方案|架构|讨论|适用性|取舍)"
+        r"|(?:证据|条款|需求|语义|规则|范围|风险|策略|义务|决策|架构|职责|冲突|歧义)(?:的)?(?:分析|判定|评估|审查|理解|取舍|解读|复核|解释|比对|拆分|归纳|梳理)"
+        r"|(?:合并|整合|归并|汇集|汇总|综合).{0,15}(?:意见|主张|分歧|观点)|(?:采纳理由|可信度排序|保留分歧|判断正误)"
+        r"|(?:interpret|reconcile|assess|compare|analy[sz]e|evaluate)\b.{0,40}\b(?:requirements?|policies|evidence|scope|conflicts?|obligations?|reports?|risks?)\b", re.I)
+    for part in clauses_of(text):
+        current = re.sub(r"^(?:不改(?:动)?|不修改|无需修改)代码(?:但|只|仅)?", "", part.strip())
+        if re.match(r"仅引用|历史引用|只引用|不要|无需|不必|不得|禁止|不做", current):
+            continue
+        if re.fullmatch(r"(?:仅|只|请|只需|仅需)*(?:调整|更改|修改|统一|修正|纠正|修复|校正)[^并且和另同时]{0,30}(?:格式|排版|字号|字体|错字|错别字|标点)", current):
+            continue
+        if actions.search(_QUOTED.sub(" ", current)):
+            return True
+    return False
+
+
 def intake(text, *, finding_version=FINDING_VERSION):
     direct, reference = _split_reference(text, finding_version)
     from .routing import risk_text
@@ -365,6 +384,9 @@ def intake(text, *, finding_version=FINDING_VERSION):
     facts = {key: bool(re.search(pattern, intent, re.I)) for key, pattern in PATTERNS.items()}
     for key, value in changed_limits(direct_risk).items():
         facts[key] = facts.get(key, False) or value
+    # 是否需要独审取决于判断义务。仅判断当前请求，避免把引文当作要求。
+    if finding_version >= 6:
+        facts["require_review"] |= semantic_judgment(direct_risk)
     facts["reuse"] = reusable(direct_risk)
     facts["delegated_topology_required"] = delegated(direct)
     request = _specialist_requests(direct) if finding_version >= 4 else direct
@@ -481,8 +503,9 @@ def snapshot(record, state, current, event, risks=(), adapters=None, material=()
     facts["external"] = route["external"]
     if material or reusable(record["goal"]):
         facts["reuse"] = True
+    # 新版语义判断在开工路由已冻结。重放旧条件不追加新义务。
     for condition in record["plan"]["criteria"]:
-        facts.update({k:True for k,v in intake(condition)["facts"].items() if v})
+        facts.update({k:True for k,v in intake(condition, finding_version=5)["facts"].items() if v})
     inherited = record["plan"].get("predecessor")
     if inherited:
         facts.update({k: True for k,v in inherited["packet"].get("risk_facts", {"unknown": True}).items() if v})

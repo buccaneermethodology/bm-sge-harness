@@ -792,6 +792,7 @@ def actions(record, state, final=None):
 
 def pages(record, state, final=None):
     clean = board.cell
+    md = lambda value: clean(str(value)).replace("|", "\\|").replace("\n", " ")
     plan = record["plan"]
     events, items = state["events"], state["items"]
     view = display(record, state, state["boundary"]) if current_pages(record, state) else None
@@ -892,31 +893,165 @@ def pages(record, state, final=None):
                 execution += ["",clean(key+" · "+v[0]+" · "+v[3])+" · "+link(v[1])+" · "+clean(v[2])]
     if not events:
         execution += ["", "尚无执行证据。"]
-    end = ["## 收尾与结论边界" if final else "## 阶段小结 · 尚未关单", ""]
-    if "boundary" in state:
-        end += [clean(trace_scope.summary(b)), "", "判断 "+b["decision_sha"],""]
-        if view:
-            end += current_lines(view) + [""] + history_lines(view)
-        else:
-            for key,v in b["results"].items():
-                end.append("- "+clean(key+" · "+v.get("status",v.get("task"))))
-    if not view:
-        for key, v in items.items():
-            end += [f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])}"
-                    + (" · " + link(v["evidence"]) if "evidence" in v else "")]
-    if final:
-        end += ["", f"按证据收尾 · [收尾原件](completion.json) · 知识源 `{final['kb']}`。",
-                "", "仅覆盖列出的结果。此处不声明独立验收或业务批准。"]
-        if any(v["status"] == "deferred" for v in items.values()):
-            end += ["", "延期内容仍未实现，详见执行页的决定。"]
-    else:
-        end += ["", "当前仍在进行中。下一步 " + clean(handover(record, state)).rstrip("。") + "。"]
-    end += ["", "本页不授予对外操作权限。临时索引、本地提交、远端回读分别核对。"]
-    if "intake" in record["route"]:
-        end += ["", "审查状态以当前候选为准，恢复时用 resume 重核工作树和范围。"]
+    # 旧发行版与在途任务按原版重建，仍逐字节校验，不能因升级改写历史。
+    enhanced = final and final.get("closeout_version") == 2
+    if not enhanced:
+        end = ["## 收尾与结论边界" if final else "## 阶段小结 · 尚未关单", ""]
+        if "boundary" in state:
+            end += [clean(trace_scope.summary(b)), "", "判断 "+b["decision_sha"],""]
+            if view:
+                end += current_lines(view) + [""] + history_lines(view)
+            else:
+                for key,v in b["results"].items():
+                    end.append("- "+clean(key+" · "+v.get("status",v.get("task"))))
+        if not view:
+            for key, v in items.items():
+                end += [f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])}"
+                        + (" · " + link(v["evidence"]) if "evidence" in v else "")]
         if final:
-            for check in final["assessment"]["checks"]:
-                end += ["", clean(check["id"]) + " · " + clean(check["reason"])]
+            end += ["", f"按证据收尾 · [收尾原件](completion.json) · 知识源 `{final['kb']}`。",
+                    "", "仅覆盖列出的结果。此处不声明独立验收或业务批准。"]
+            if any(v["status"] == "deferred" for v in items.values()):
+                end += ["", "延期内容仍未实现，详见执行页的决定。"]
+        else:
+            end += ["", "当前仍在进行中。下一步 " + clean(handover(record, state)).rstrip("。") + "。"]
+        end += ["", "本页不授予对外操作权限。临时索引、本地提交、远端回读分别核对。"]
+        if "intake" in record["route"]:
+            end += ["", "审查状态以当前候选为准，恢复时用 resume 重核工作树和范围。"]
+            if final:
+                for check in final["assessment"]["checks"]:
+                    end += ["", clean(check["id"]) + " · " + clean(check["reason"])]
+    else:
+        # 复用执行页的已转义事件行，避免另造一条执行历史。
+        timeline = [line for line in execution if line.startswith("- [第 ")] if expanded else []
+        counts = {status: sum(item["status"] == status for item in items.values())
+                  for status in OUTCOME}
+        failures_seen = sum(event.get("outcome") == "failed" for event in events)
+        actions_seen = sum(event["kind"] == "record" for event in events)
+        end = ["## 收尾结论" if final else "## 阶段小结 · 尚未关单", "",
+               "| 项目 | 当前记录 |", "|---|---|"]
+        end += [f"| 任务 | {md(record['id'])} · {md(record['goal'])} |",
+                f"| 状态 | {'已按记录关单' if final else '仍在进行中'} |",
+                f"| 知识库处理 | {md(final['kb']) if final else '尚未形成收尾记录'} |",
+                f"| 收尾回执 may_publish | `{final.get('may_publish', '未记录') if final else '未记录'}`（回执字段，不代表发布授权） |",
+                f"| 收尾回执 independent_review | `{final.get('independent_review', '未记录') if final else '未记录'}`（回执字段；实际复核须看具体复核证据） |",
+                f"| 要求分布 | 共 {len(items)} 项 · " +
+                " · ".join(f"{OUTCOME[key]} {count}" for key, count in counts.items() if count) + " |",
+                f"| 过程 | {len(events)} 条事件，其中 {actions_seen} 次结果登记，含 {failures_seen} 次失败。登记次数不等于独立缺陷数 |",
+                "", "## 执行脉络与实际观察", "",
+                *(timeline or (["本页上方的逐次记录已列出执行过程。"] if events else ["尚无可展示的执行事件。"])),
+                "", "观察与结论按事件原文展示。未包含附件全文或未登记的会话，报告通过不等于实际执行已独立核实。",
+                "", "## 原要求逐项结果", "", "| 编号 | 要求 | 状态 | 责任人 | 证据 |", "|---|---|---|---|---|"]
+        for key, value in items.items():
+            evidence_link = link(value["evidence"]) if value.get("evidence") else "未登记"
+            end.append(f"| {md(key)} | {md(value['expected'])} | {md(OUTCOME[value['status']])} | "
+                       f"{md(value['owner'])} | {evidence_link} |")
+        enhanced = final and final.get("closeout_version") == 2
+        if enhanced:
+            from . import closeout
+            end = closeout.opening(record, state, final) + [
+                line for line in end[:end.index("## 执行脉络与实际观察")]
+                if line.startswith(("| 项目", "|---", "| 要求分布", "| 过程"))]
+            if expanded:
+                end += ["", "### 影响判断的事件", ""] + closeout.turns(events, timeline, final)
+            end += ["", "## 原要求逐项结果", ""] + closeout.coverage(record, state, link, OUTCOME, LABEL)
+        if "boundary" in state:
+            end += ["", "## 原始范围核对", "", clean(trace_scope.summary(b)), "", "判断 `"+b["decision_sha"]+"`",""]
+            if view:
+                end += current_lines(view) + [""] + history_lines(view)
+            else:
+                for key,v in b["results"].items():
+                    end.append("- "+clean(key+" · "+v.get("status",v.get("task"))))
+        if not view and not enhanced:
+            for key, v in items.items():
+                end += [f"- {key} · {OUTCOME[v['status']]} · {clean(v['owner'])}"
+                        + (" · " + link(v["evidence"]) if "evidence" in v else "")]
+        if enhanced:
+            end += closeout.reviews(record, state, final, link)
+            questions = {
+                routing.CORE: ("按什么类型处理", "不能证明分类所据事实完整"),
+                routing.BOARD: ("登记表能否读取", "不能证明任务内容已验收"),
+                routing.CONTRACT: ("交付约定如何核对", "不能推断约定外的场景"),
+                routing.KB: ("知识阅读页是否同步", "不能证明运行行为符合知识约定"),
+            }
+            for name, action in sorted(actions(record, state, final).items()):
+                question, limit = questions.get(name, ("专项执行到哪一步", "具体范围以逐项原件为准"))
+                end += ["", f"- {question}？{clean(name)} · {clean(action['entry'])} · {clean(action['result'])}。{limit}。"]
+        assessment = final.get("assessment", {}) if final else {}
+        if final and not assessment:
+            end += ["", "未保存专项判断原件，是否触发未知。"]
+        if assessment:
+            end += ["", "## 专项触发和未触发依据", "",
+                    "以下内容来自收尾时保存的事实分类和专项检查记录。规则条件说明这份记录为何将专项列为要求或不要求；事实字段具体为何取该值，若原件未说明，仍标作未知。", "",
+                    "### 记录中的事实分类", "", "| 分类 | 本次记录 |", "|---|---|"]
+            for key, value in assessment.get("facts", {}).items():
+                fact_value = ("true · 已记录" if value else "false · 已记录") if type(value) is bool else "未记录为布尔值"
+                end.append(f"| `{md(key)}` | {fact_value} |")
+            review_mode = assessment.get("review", {}).get("mode", "未记录")
+            require_acceptance = assessment.get("facts", {}).get("require_acceptance")
+            mode_known = isinstance(review_mode, str) and review_mode in {"ordinary", "independent", "decision", "joint"}
+            end += ["", "### 专项要求判定条件", "",
+                    "| 专项 | 当前代码触发条件 | 本次已保存的值 | 本次解释 |", "|---|---|---|---|"]
+            predicates = (
+                ("semantic", "mode != ordinary", f"mode = `{md(review_mode)}`",
+                 ("满足触发条件" if review_mode != "ordinary" else "mode 为 ordinary，因此不要求 semantic")
+                 if mode_known else "mode 未记录，是否满足触发条件未知"),
+                ("admission", "mode == joint", f"mode = `{md(review_mode)}`",
+                 ("满足触发条件" if review_mode == "joint" else "mode 不是 joint，因此不要求 admission")
+                 if mode_known else "mode 未记录，是否满足触发条件未知"),
+                ("acceptance", "mode == joint 或 require_acceptance == true",
+                 f"mode = `{md(review_mode)}`；require_acceptance = `{require_acceptance}`",
+                 ("满足至少一个触发条件" if review_mode == "joint" or require_acceptance is True
+                  else "mode 不是 joint 且 require_acceptance 为 false，因此不要求 acceptance")
+                 if mode_known and type(require_acceptance) is bool else "mode 或 require_acceptance 未记录，触发判定未知"),
+            )
+            labels = {"semantic": "语义定稿", "admission": "实施准入", "acceptance": "独立验收"}
+            for phase, condition, observed, explanation in predicates:
+                if (review_mode not in ("ordinary", "joint", "independent", "decision")
+                        or (phase == "acceptance" and review_mode != "joint" and type(require_acceptance) is not bool)):
+                    explanation = "判断资料不足，是否触发未知"
+                if mode_known:
+                    explanation = explanation.replace("mode 为 ordinary，因此不要求 semantic", "普通任务，规则未要求额外语义定稿审查")
+                    explanation = explanation.replace("mode 不是 joint，因此不要求 admission", "未进入联合审查，因此无需专项实施准入")
+                    explanation = explanation.replace("mode 不是 joint 且 require_acceptance 为 false，因此不要求 acceptance", "未进入联合审查，也未单独要求验收，因此无需专项验收")
+                phase = labels[phase] + " " + phase
+                end.append(f"| `{phase}` | `{condition}` | {observed} | {explanation} |")
+            end += ["", "事实分类来源限制：completion 原件记录了上述 true/false 值，但没有逐项保存形成这些值的原始观察或理由；因此具体事实为何为 false 属于未知。"]
+            triggers = assessment.get("triggers", [])
+            end += ["", "### 已记录的触发来源", ""]
+            if triggers:
+                end += ["| 来源事件 | 增加的触发项 | 来源说明 |", "|---|---|---|"]
+                for trigger in triggers:
+                    detail = [str(x) for x in trigger.get("added", [])]
+                    detail += [str(trigger[k]) for k in ("change", "next") if trigger.get(k)]
+                    end.append(f"| {md(trigger.get('event', '未记录'))} | "
+                               f"{md('、'.join(detail) or '未列出新增项')} | "
+                               f"{md(trigger.get('source') or trigger.get('paths') or '未记录')} |")
+            else:
+                end.append("记录中没有触发来源条目；不能据此推断会话中未发生其他过程。")
+            end += ["", "### 专项检查结果", "", "| 专项 | 是否要求 | 记录状态 | 记录理由 | 证据 | 问题 / 阻断 | 后续 |",
+                    "|---|---:|---|---|---|---|---|"]
+            for check in assessment.get("checks", []):
+                evidence_values = check.get("evidence", [])
+                issues = check.get("issues", [])
+                blocks = check.get("blocks", [])
+                end.append("| " + " | ".join((md(check.get("id", "未命名")),
+                    ("是" if check.get("required") else "否") if type(check.get("required")) is bool else "未知", "`" + clean(check.get("status", "未记录")) + "`",
+                    md(check.get("reason", "未提供理由")), "、".join(link(item) for item in evidence_values) or "无",
+                    "问题：" + ("、".join(md(item) for item in issues) or "无") + "；阻断：" +
+                    ("、".join(md(item) for item in blocks) or "无"), md(check.get("next", "未记录")))) + " |")
+        if final:
+            end += ["", f"按证据收尾 · [收尾原件](completion.json) · 知识库记录 `{clean(final['kb'])}`。",
+                    "", "收尾记录只覆盖上面逐项列出的结果。它不替代独立验收、业务批准或发布授权。"]
+            if any(v["status"] == "deferred" for v in items.values()):
+                end += ["", "延期内容仍未实现，详见执行页的决定。"]
+        else:
+            end += ["", "当前仍在进行中。下一步 " + clean(handover(record, state)).rstrip("。") + "。"]
+        end += ["", "本页不授予对外操作权限。临时索引、本地提交、远端回读分别核对。"]
+        if "intake" in record["route"]:
+            end += ["", "审查状态以当前候选为准，恢复时用 resume 重核工作树和范围。"]
+        if enhanced:
+            end += closeout.handover(state, final)
     if expanded:
         if view:
             intro[0] = f"# {record['id']} · 原目标 {clean(record['goal'])}"
@@ -937,7 +1072,10 @@ def pages(record, state, final=None):
         files = {name: ["[返回任务首页](README.md)", ""] + body for name, body in
                  (("Goal.md", goal), ("Execution.md", execution), ("Closeout.md", end))}
     else:
-        intro += [""] + goal + [""] + execution + [""] + end
+        if enhanced:
+            intro += [""] + end + ["", "<details><summary>查看原登记与逐次记录</summary>", ""] + goal + [""] + execution + ["", "</details>"]
+        else:
+            intro += [""] + goal + [""] + execution + [""] + end
         files = {}
     files["README.md"] = intro
     return {name: ("\n".join(lines) + "\n").encode() for name, lines in files.items()}

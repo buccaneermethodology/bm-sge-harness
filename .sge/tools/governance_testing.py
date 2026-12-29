@@ -1,7 +1,10 @@
 """只读观察。事实由独立观察者提供，不能从材料缺席推断行为。"""
 import hashlib
 import json
+from datetime import datetime, timezone
+from pathlib import Path
 import sys
+import subprocess
 
 from .common import require, unique
 
@@ -68,4 +71,75 @@ def plan(source, args, view):
     if args.case is not None:
         require(args.case in cases, "unknown_case")
         result["detail"] = cases[args.case]
+    if args.receipt_out:
+        require(bool(args.task and args.task.strip()) and bool(args.at and args.at.strip()),
+                "receipt_requires_task_and_timepoint")
+        tool = source / ".sge/tools/governance_testing.py"
+        try:
+            revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            revision = "unknown"
+        receipt = {
+            "schema_version": "governance_test_call_v1",
+            "task": args.task.strip(),
+            "timepoint": args.at.strip(),
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "facts": sorted(facts),
+            "tool_sha256": hashlib.sha256(tool.read_bytes()).hexdigest(),
+            "directory_sha256": _directory_digest(source / ".sge/tools"),
+            "catalog_sha256": result["catalog_sha256"],
+            "repository_revision": revision,
+            "selected": result["selected"],
+            "not_selected": result["not_selected"],
+            "observations": result["observations"],
+            "observation_visibility": result["observations"].get("visibility", "unknown"),
+            "authority": False,
+            "claim_ceiling": "记录一次命令及其提供输入；不证明未提供的调用过程或业务验收",
+        }
+        receipt["record_sha256"] = hashlib.sha256(json.dumps(
+            receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        target = args.receipt_out
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        result["receipt"] = {"path": str(target), "sha256": hashlib.sha256(target.read_bytes()).hexdigest()}
     return result
+
+
+def _directory_digest(directory: Path) -> str:
+    rows = [(path.relative_to(directory).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
+            for path in sorted(directory.rglob("*.py")) if path.is_file() and not path.is_symlink()]
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def check_receipt(path: Path, source: Path, expected_task: str, max_age_seconds: int) -> dict:
+    require(type(max_age_seconds) is int and max_age_seconds > 0, "invalid_receipt_age_limit")
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if not isinstance(data, dict) or data.get("schema_version") != "governance_test_call_v1":
+        return {"status": "blocked", "reason": "invalid_receipt_schema", "authority": False}
+    if data.get("task") != expected_task:
+        return {"status": "blocked", "reason": "receipt_task_mismatch", "authority": False}
+    claimed = data.get("record_sha256")
+    unsigned = dict(data)
+    unsigned.pop("record_sha256", None)
+    actual = hashlib.sha256(json.dumps(unsigned, ensure_ascii=False, sort_keys=True,
+                                       separators=(",", ":")).encode("utf-8")).hexdigest()
+    if claimed != actual:
+        return {"status": "blocked", "reason": "receipt_modified", "authority": False}
+    try:
+        created = datetime.fromisoformat(data["recorded_at"])
+        age = (datetime.now(timezone.utc) - created.astimezone(timezone.utc)).total_seconds()
+    except (KeyError, ValueError, TypeError):
+        return {"status": "blocked", "reason": "invalid_receipt_time", "authority": False}
+    if age < -60 or age > max_age_seconds:
+        return {"status": "blocked", "reason": "receipt_expired_or_future", "authority": False}
+    tool_sha = hashlib.sha256((source / ".sge/tools/governance_testing.py").read_bytes()).hexdigest()
+    catalog_sha = hashlib.sha256((source / ".sge/tools/governance_cases.json").read_bytes()).hexdigest()
+    if (data.get("tool_sha256") != tool_sha or data.get("catalog_sha256") != catalog_sha
+            or data.get("directory_sha256") != _directory_digest(source / ".sge/tools")):
+        return {"status": "blocked", "reason": "receipt_source_drift", "authority": False}
+    return {"status": "record_verified", "task": expected_task, "receipt_id": claimed,
+            "observation_visibility": data.get("observation_visibility", "unknown"),
+            "authority": False,
+            "claim_ceiling": "记录摘要与任务关联相符；不能证明记录来源身份或实际观察真实性"}

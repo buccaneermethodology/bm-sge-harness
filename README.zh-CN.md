@@ -1,18 +1,22 @@
-# BM-SGE-Harness · v0.9.0
+# BM-SGE-Harness · v0.10.0
 
 [项目长期要求](.sge/PROJECT.md) · [指令共存和 Git 归属](.sge/ADOPTION.md) · [更新与回滚](.sge/UPDATE.md)
 
+**v0.10.0 加入复杂文字任务的独立审查判断，收尾页串起要求、首败、复验及后续选择。** [审查边界](.sge/REVIEW.md) · [过程检查](.sge/TESTING.md)
+
 **v0.9.0 新增[只读治理测试](.sge/TESTING.md)。** 在交付前独立检查事实、证据及纠偏结果。**自 v0.8.0 起支持按原话和附件逐项验收。** 两个动作如果能分别失败，就要[分别记录结果和证据](.sge/SCOPE.md)。接手旧任务前核对[人工接续和升级依据](.sge/COMPATIBILITY.md)。无关任务可以在证据齐全时单独完成，其他未解决的失败仍会阻止全局通过。工具只提供提醒，执行者仍需读全原件、核对权限和[独立审查要求](.sge/REVIEW.md)。
 
-**从 v0.8.0、v0.7.0、v0.6.0 或 v0.5.0 升级。** 将核验过的 v0.9.0 完整包解压到项目外，进入新版目录运行 `python3 -I -B .sge/update.py --target "../我的项目" --dry-run`。默认保留原看板、项目定制和已有策略。如需同时更新两份未改动的原装策略，预览和首次应用均加 `--with-strategies`。核对差异后去掉 `--dry-run`。升级后用 `python3 .sge/sge.py rules` 和 `python3 .sge/sge.py strategy-check` 核对适用规则和策略差异。
+本地过程排查可运行 `python3 -I -B .sge/sge.py process-check --id S-001 --symbol <符号> --caller <调用方>`。它只读跟踪源码、Git 工作树和任务事件摘要，列出覆盖差异并保留未知；不授予权限，也不代表业务验收。详情和证据 JSON 格式见[治理测试说明](.sge/TESTING.md)。
+
+**从 v0.9.0、v0.8.0、v0.7.0、v0.6.0 或 v0.5.0 升级。** 将核验过的 v0.10.0 完整包解压到项目外，进入新版目录运行 `python3 -I -B .sge/update.py --target "../我的项目" --dry-run`。默认保留原看板、项目定制和已有策略。如需同时更新两份未改动的原装策略，预览和首次应用均加 `--with-strategies`。核对差异后去掉 `--dry-run`。升级后用 `python3 .sge/sge.py rules` 和 `python3 .sge/sge.py strategy-check` 核对适用规则和策略差异。
 
 把开发约定、任务记录和七项技能放进项目。你只需描述问题，例如“导出两行数据时少了最后一行，请修复并补测试”。Agent 应主动选用技能，留下复现步骤、改动、验证结果和下一步，方便别人接手。
 
 [English](README.md) · [协作分工](kb/docs/strategy/Strategy_Human_AI_Development.md) · [如何验收](kb/docs/strategy/Strategy_Capability_Delivery.md) · [任务登记](Dashboard/Sessions.md)
 
-[v0.9.0 发布后下载完整 ZIP，含七项技能](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.9.0/bm-sge-harness-v0.9.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
+[v0.10.0 发布后下载完整 ZIP，含七项技能](https://github.com/buccaneermethodology/bm-sge-harness/releases/download/v0.10.0/bm-sge-harness-v0.10.0.zip) · [直接使用 GitHub 模板](https://github.com/buccaneermethodology/bm-sge-harness/generate)
 
-**接手时先看还有什么没做。** 从[看板](Dashboard/README.md)进入任务。普通任务一页读完，多轮或高风险任务自动分成目标、执行和收尾三页。新增条件与旧证据分开保留。源码导入可以预检遗漏，正式暂存、提交和远端分别核对。新任务在收尾前需逐项 `record`，详见[日常用法](.sge/JOURNAL.md)。升级旧项目如需同步未修改的策略，请先读[升级选项](.sge/UPDATE.md)。
+**接手时先看还有什么没做。** 从[看板](Dashboard/README.md)进入任务。普通任务一页读完，多轮或高风险任务自动分成目标、执行和收尾三页。收尾页逐项列原要求的结果，并展示专项触发条件与检查理由；原件没有说明触发依据时会保留为未知。新增条件与旧证据分开保留。源码导入可以预检遗漏，正式暂存、提交和远端分别核对。新任务在收尾前需逐项 `record`，详见[日常用法](.sge/JOURNAL.md)。升级旧项目如需同步未修改的策略，请先读[升级选项](.sge/UPDATE.md)。
 
 **新项目和升级项目都无需签名。** 按[长期方向与批次](.sge/DASHBOARD.md)用 `register` 登记待办，读回后获准才 `start --id` 开工，`record` 留证，`finish` 收尾。高风险工作先明确反例，对外动作仍要核实授权。旧任务用 `continue` 接续，[历史签名](.sge/REVIEW.md)按需查验。
 
@@ -94,7 +98,7 @@ flowchart TD
 - 已配置可信 SSH 时，可用 `python3 create.py my-app --private --ssh`（公开用 `--public`）。必须核实 SSH 登录的是同一账号，仍需上述建仓 API 权限。
 - **交互预检失败**时，按 `1` 只建本地，按 `2` 改用 SSH 重新检查，直接回车退出。非交互命令预检失败以非零状态退出，项目尚未创建。预检通过也可能被 GitHub 拒绝。
 
-**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。v0.9.0 ZIP 默认包含七项技能。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
+**想直接用随包版本或不能联网？** 用 GitHub 的 **Use this template** 建仓后克隆，或直接把完整 ZIP 解压到项目目录，保留隐藏的 `.sge/`。这两种方式都使用各自随附的固定快照。v0.10.0 ZIP 默认包含七项技能。无需运行创建器或安装技能。只有 ZIP 目录尚未建 Git 仓时，才在其他仓库之外执行 `python3 .sge/sge.py setup --offline` 初始化 Git。
 
 ## 创建或上传中断怎么办？
 

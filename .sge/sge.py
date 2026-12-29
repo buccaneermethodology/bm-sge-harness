@@ -30,7 +30,26 @@ def parser():
     test.add_argument("--facts", nargs="+", default=["unknown"])
     test.add_argument("--case", help="展开一条用例")
     test.add_argument("--compare", action="store_true", help="从 stdin 比对独立委托、活动、登记、调用")
+    test.add_argument("--receipt-out", type=Path, help="可选保存本次实际检查记录；不会改变检查结论")
+    test.add_argument("--task", help="记录关联的任务编号；与 --receipt-out 同用")
+    test.add_argument("--at", help="调用时点说明；与 --receipt-out 同用")
+    check_receipt = cmds.add_parser("testing-receipt-check", help="复核可选调用记录的任务、期限、摘要与目录身份")
+    check_receipt.add_argument("receipt", type=Path)
+    check_receipt.add_argument("--task", required=True, help="调用方当前任务编号")
+    check_receipt.add_argument("--max-age-seconds", type=int, default=2592000)
+    process = cmds.add_parser("process-check", help="只读检查本地过程事件、Git 工作树和绑定摘要证据")
+    process.add_argument("--id", help="可选任务编号，如 S-079")
+    process.add_argument("--symbol", help="搜索跟踪源码中的符号")
+    process.add_argument("--caller", help="搜索跟踪源码中的调用方线索")
+    process.add_argument("--evidence", type=Path, help="任务目录内的版本 1 证据 JSON")
     cmds.add_parser("evaluation-example", help="输出结构评估正反例，不写入项目")
+    preview = cmds.add_parser("upgrade-preview", help="只读列出旧任务升级与收尾的历史证据风险")
+    preview.add_argument("--project", type=Path, default=SOURCE)
+    integration = cmds.add_parser("integration-preview", help="只读检查指定测试文件与项目配置的集成风险")
+    integration.add_argument("--project", type=Path, required=True)
+    integration.add_argument("--path", action="append", required=True, help="相对项目根的测试路径，可重复")
+    integration.add_argument("--replay-command", action="append", default=[],
+                             help="调用方提供的回放 argv 文本；只记录，不执行，可重复")
     cmds.add_parser("customize", help="从标准输入读取直接用户要求，追加项目差异")
     cmds.add_parser("rules", help="显示当前规则及来源").add_argument("--work", nargs="+")
     for command in ["setup", "doctor"]:
@@ -193,8 +212,11 @@ def main(args):
     cmd = args.command
     project = args.project.resolve()
     require(project.is_dir(), "missing_project")
+    if cmd == "process-check":
+        from tools import process_check
+        return process_check.inspect(project, args.id, args.symbol, args.caller, args.evidence)
     if cmd in ("adopt", "upgrade"):
-        return adoption.adopt(
+        result = adoption.adopt(
             SOURCE,
             args.target,
             apply=args.apply,
@@ -202,6 +224,14 @@ def main(args):
             rollback=args.rollback,
             doc_limit=args.project_doc_max_bytes,
         )
+        if cmd == "upgrade" and not args.rollback and not args.apply:
+            from tools import upgrade_preview
+            try:
+                result["history_preview"] = upgrade_preview.inspect(args.target.resolve(), SOURCE)
+            except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError):
+                result["history_preview"] = {"status": "unknown", "authority": False,
+                                             "reason": "无法核实历史，请另行核查后再决定是否升级"}
+        return result
     if cmd == "render":
         return knowledge.render(project, check=args.check)
     if cmd == "strategy-check":
@@ -227,7 +257,29 @@ def main(args):
     config = dict(config, **view["machine"])
     if cmd == "testing":
         from tools import governance_testing
-        return governance_testing.plan(SOURCE, args, view)
+        if args.receipt_out:
+            import re as receipt_pattern
+            require(args.at and args.task and receipt_pattern.fullmatch(r"S-[0-9]{3,}", args.task),
+                    "receipt_requires_task_and_timepoint")
+            folder = project / "Dashboard" / "Artifacts" / ("Goal-" + args.task)
+            dest = args.receipt_out
+            require(folder.is_dir() and folder.resolve() == folder and dest.parent == folder.relative_to(project)
+                    and dest.suffix == ".json" and dest.name.startswith("testing-")
+                    and not (project / dest).is_symlink(), "receipt_requires_task_directory")
+            args.receipt_out = project / dest
+        answer = governance_testing.plan(SOURCE, args, view)
+        if args.receipt_out:
+            answer["receipt"]["path"] = str(dest)
+        return answer
+    if cmd == "testing-receipt-check":
+        from tools import governance_testing
+        return governance_testing.check_receipt(args.receipt, SOURCE, args.task, args.max_age_seconds)
+    if cmd == "upgrade-preview":
+        from tools import upgrade_preview
+        return upgrade_preview.inspect(args.project.resolve(), SOURCE)
+    if cmd == "integration-preview":
+        from tools import integration_preview
+        return integration_preview.inspect(args.project.resolve(), args.path, args.replay_command)
     if cmd == "rules":
         return view
     from tools import manual_continuation as manual, scope_transaction as tx
@@ -266,6 +318,29 @@ def main(args):
     if cmd in ("route", "register", "start", "resume", "amend", "trace", "record", "finish"):
         from tools import scope
         result["intent_check"] = scope.guidance(cmd, args, result)
+    if cmd in ("start", "resume", "gate", "record", "amend", "note", "handoff", "finish"):
+        from tools import process_check
+        sid = result.get("id") or getattr(args, "id", None)
+        if sid:
+            result["process_check_hint"] = process_check.checkpoint(
+                project, sid, cmd, getattr(args, "outcome", None))
+            if result["process_check_hint"].get("warning") and isinstance(result.get("next"), str):
+                result["next"] = result["process_check_hint"]["warning"] + " 登记流程提示：" + result["next"]
+    if cmd in ("start", "resume", "gate"):
+        from tools import governance_testing
+        facts = ["tracked"] + {"start": [], "resume": ["resume"], "gate": ["claim"]}[cmd]
+        try:
+            plan = governance_testing.plan(SOURCE, argparse.Namespace(
+                facts=facts, compare=False, case=None, receipt_out=None), view)
+            result["testing_hint"] = dict(task=result.get("id"), at=cmd, facts=facts,
+                authority=False, visibility="unknown", selected=sorted(plan["selected"]),
+                catalog_sha256=plan["catalog_sha256"],
+                next="选例不证明遵守。需留证时使用 testing --facts " + " ".join(facts) +
+                     " --task <当前编号> --at " + cmd + " --receipt-out Dashboard/Artifacts/Goal-<当前编号>/testing-<时点>.json，验收前用 testing-receipt-check 复核。")
+            if cmd == "gate":
+                result["testing_hint"]["integration"] = "新增测试须用 integration-preview 核对路径、配置、导入和回放命令，另核实际运行与类型检查。"
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError):
+            result["testing_hint"] = dict(status="unknown", authority=False)
     return result
 
 

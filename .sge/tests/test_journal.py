@@ -63,6 +63,21 @@ class Journal(unittest.TestCase):
         self.cli("check")
         page = self.batch / "Progress.md"
         self.assertIn("按证据收尾", page.read_text())
+        closeout = page.read_text()
+        self.assertIn("专项触发和未触发依据", closeout)
+        self.assertIn("mode = `ordinary`", closeout)
+        self.assertIn("require_acceptance = `False`", closeout)
+        self.assertIn("具体事实为何为 false 属于未知", closeout)
+        self.assertIn("`not_applicable`", closeout)
+        import sys
+        sys.path.insert(0, str(fixture.ROOT / ".sge"))
+        from tools import journal
+        from tools.common import load
+        record = load(self.batch / "start.json")
+        state = journal.read(self.batch, record, final=load(self.batch / "completion.json"))
+        record["goal"] = "标题 | 带竖线"
+        rendered = journal.pages(record, state, load(self.batch / "completion.json"))["README.md"].decode()
+        self.assertIn("标题 &#124; 带竖线", rendered)
         self.assertFalse((self.batch / "Goal.md").exists())
         page.write_text("# 已验收")
         self.cli("check", fail="task_page_drift")

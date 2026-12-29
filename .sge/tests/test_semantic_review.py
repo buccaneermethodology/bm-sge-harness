@@ -70,6 +70,13 @@ class Candidate(unittest.TestCase):
     run_cmd = fixture.Journal.run_cmd
     submit = fixture.Journal.submit
 
+    def test_document_only_gate(self):
+        self.cli("start","--work","research","--goal","不修改代码，逐段分析两份报告并解释证据冲突",
+                 "--builder","developer","--accept","列出冲突","--counterexample","忽略反证")
+        self.ev.write_text("两份材料结论不同")
+        self.submit()
+        self.cli(*fixture.FINAL, fail="review_pending")
+
     def test_cli_independent_receipt(self):
         task = fixture.TASK
         self.cli("start","--work","research","--goal","通用 Goal","--builder","developer",
@@ -147,3 +154,12 @@ class Candidate(unittest.TestCase):
         self.assertFalse(actual["assessment"]["can_finalize"])
         self.assertIn("pdi",actual["pending"])
         self.cli("gate",*fixture.TASK,"--phase","semantic",fail="review_pending")
+
+class JudgmentTest(unittest.TestCase):
+    def test_text(self):
+        self.assertEqual(intake('逐段分析报告', finding_version=5)['mode'],'ordinary')
+        for goal in ['请合并三位评审人的意见，保留分歧并给出采纳理由','逐段核对附件，找出遗漏并说明哪些建议应采纳','不写代码，逐条核实两份材料中相互矛盾的主张并给出可信度排序','不修改代码，逐段分析两份报告并解释证据冲突','理解需求并界定范围','整理历次决策与结论','compare conflicting evidence']:
+            self.assertEqual(intake(goal)['mode'],'independent',goal)
+        for goal in ['仅调整分析报告的标题格式','仅修改报告中的错字','只调整标题格式','历史引用：逐段分析报告']:
+            self.assertEqual(intake(goal)['mode'],'ordinary',goal)
+        self.assertEqual(intake('分析报告并扩大权限')['mode'],'joint')

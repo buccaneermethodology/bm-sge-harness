@@ -447,6 +447,8 @@ def completion(dest, rec, state, candidate, kb, tree=None, *, closing=None):
         result["evidence_executable"] = {
             name: bool((dest/name).stat().st_mode & 0o111) for name in evidence
         }
+    if state.get("closeout_version") == 2:
+        result["closeout_version"] = 2
     if state.get("display_version") == 1:
         result["display_version"] = 1
     if "boundary" in state:
@@ -496,6 +498,8 @@ def verify_pages(dest, rec, row, *, intent=None, origins=None):
         require(path.is_file(), "missing_completion")
         final = load(path)
     state = journal.read(dest, rec, final=done, origins=origins)
+    if final and final.get("closeout_version") == 2:
+        state["closeout_version"] = 2
     if final and final.get("display_version") == 1 and not journal.current_pages(rec, state):
         state["display_version"] = 1
     require(row[7] == journal.pointer(rec, state, done), "event_pointer_mismatch")
@@ -780,6 +784,7 @@ def active(project, source, skills, config, args, identities):
     if view and not journal.current_pages(rec, state):
         state["display_version"] = 1
     check_facts()
+    state["closeout_version"] = 2
     final = completion(dest, rec, state, actual, kb)
     if continued:
         manual.close(project, rec, state)
