@@ -175,6 +175,9 @@ def parser():
             group.add_argument("--preview", action="store_true")
             group.add_argument("--apply", metavar="PREVIEW_ID")
             group.add_argument("--recover", metavar="TRANSACTION")
+        if command == "finish":
+            p.add_argument("--history-exception", action="append", nargs=2, metavar=("旧任务","用户同意说明"),
+                           default=[], help="仅凭当次用户明确同意记录历史缺证例外，不替代本项验收")
         if command == "note":
             p.add_argument("--next", required=True)
             p.add_argument("--owner")
@@ -487,8 +490,9 @@ if __name__ == "__main__":
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         if args.command == "check":
             partial = args.base and not (args.ci or os.getenv("CI","").lower()=="true")
-            valid = (result.get("status") == ("range_verified" if partial else "verified")
-                     and result.get("global_verified") is (not partial) and not result.get("blockers"))
+            current_only = bool(result.get("historical_not_reverified")) and not partial
+            valid = (result.get("status") == ("range_verified" if partial else "current_verified" if current_only else "verified")
+                     and result.get("global_verified") is (not partial and not current_only) and not result.get("blockers"))
         elif args.command == "handoff":
             valid = "packet" in result and result.get("status") != "blocked"
         elif args.command == "overview":

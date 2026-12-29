@@ -38,7 +38,7 @@ def inspect(root: Path, source: Path) -> dict:
                 "missing_originals": missing,
                 "record_read_error": record_error,
                 "task_evidence_directory_exists": folder.is_dir(),
-                "recovery_path": "由可信保管人提供原始冻结记录及独立当前复核；逐项核对摘要和版本。不得补造历史。",
+                "recovery_path": "已知旧版无关记录仅提示，用户明确接受历史缺证可在本次收尾说明。需证明历史有效时再核原件，禁止补造。",
             })
     return {
         "status": "preview_only",

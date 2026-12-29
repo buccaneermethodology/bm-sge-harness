@@ -447,6 +447,8 @@ def completion(dest, rec, state, candidate, kb, tree=None, *, closing=None):
         result["evidence_executable"] = {
             name: bool((dest/name).stat().st_mode & 0o111) for name in evidence
         }
+    if state.get("history_notes"):
+        result["history_notes"] = state["history_notes"]
     if state.get("closeout_version") == 2:
         result["closeout_version"] = 2
     if state.get("display_version") == 1:
@@ -498,6 +500,8 @@ def verify_pages(dest, rec, row, *, intent=None, origins=None):
         require(path.is_file(), "missing_completion")
         final = load(path)
     state = journal.read(dest, rec, final=done, origins=origins)
+    if final and final.get("history_notes"):
+        state["history_notes"] = final["history_notes"]
     if final and final.get("closeout_version") == 2:
         state["closeout_version"] = 2
     if final and final.get("display_version") == 1 and not journal.current_pages(rec, state):
@@ -771,7 +775,9 @@ def active(project, source, skills, config, args, identities):
     kb = limits(project, config, rec, actual, args.kb, state)
     state = journal.read(dest, rec, final=True)
     journal.validate_targets(project, dest, rec, state)
-    gaps = history.local(project, source, skills, config, sid, rows, actual)
+    gaps = history.local(project, source, skills, config, sid, rows, actual, args.history_exception)
+    if gaps:
+        state["history_notes"] = gaps
     if "boundary" in state:
         boundary=scope.live(project,dest,rec,state)
         if not boundary["can_finish"]:
@@ -923,6 +929,10 @@ def check(project, source, skills, config, base, ci=False):
         fact_checks[sid] = fact_review.review(project, rows, sid, record, state)
         verdict = history.verify(project,source,skills,config,rows,sid,host,upgrades,state,final,record,row,dest)
         decisions[sid].update(verdict)
+        if verdict["history"] == "recorded":
+            require(not set(final["candidate"]).intersection(inspected), "historical_path_touched: "+sid)
+            excluded[sid] = verdict["reason"]
+            return
         new = set(verdict["owned"]).intersection(actual)
         collision = new.intersection(owners)
         require(not collision, "ownership_conflict: "+str(sorted(collision)))
@@ -985,14 +995,16 @@ def check(project, source, skills, config, base, ci=False):
             and host == history.host_data(project), "verification_input_changed")
     global_gaps.update(blockers)
     scoped = bool(base and not ci)
-    return dict(status="blocked" if blockers else "range_verified" if scoped else "verified",
+    carried = sorted(k for k,v in decisions.items() if v.get("history")=="recorded")
+    return dict(status="blocked" if blockers else "range_verified" if scoped else "current_verified" if carried else "verified",
                 requested_scope="ci" if ci else "range" if scoped else "global",
                 mode="range" if base else "working_tree",base=ref,head=head,layers=layers,
                 completed=completed,verified_tasks=completed,manual_open=manual_open,stages=stages,
+                historical_not_reverified=carried,
                 warnings=board.warnings(lines,rows),ownership=owners,inspected=sorted(inspected),
                 per_task=decisions,blockers=blockers,global_blockers=global_gaps,
-                global_status="blocked" if global_gaps else "not_requested" if scoped else "verified",
-                global_verified=not scoped and not global_gaps,may_publish=False,
+                global_status="blocked" if global_gaps else "not_requested" if scoped else "history_not_reverified" if carried else "verified",
+                global_verified=not scoped and not global_gaps and not carried,may_publish=False,
                 included=included,excluded=excluded,uncovered=["区间外的全局放行"] if scoped else [],
                 claim="仅覆盖所列机器证据和变更。人工在办未验收，独立验收和对外权限另判。")
 

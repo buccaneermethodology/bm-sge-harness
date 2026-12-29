@@ -434,3 +434,25 @@ class CurrentEvidence(unittest.TestCase):
         report = subprocess.run(args, env=self.env, capture_output=True)
         self.assertEqual(report.returncode, 0, report.stdout)
         self.assertTrue(json.loads(report.stdout)["global_verified"])
+
+class LegacyDecision(unittest.TestCase):
+    def test_direction(self):
+        for text in ('用户明确不同意此次例外', '待确认', '用户同意吗？', '用户同意后又撤回', ''):
+            self.assertFalse(history.agreed(text))
+        self.assertTrue(history.agreed('用户已口头同意本次草案例外'))
+
+    def test_dependencies(self):
+        doc = dict(goal="列出条目", intent={"original": "取自 S-018"})
+        events = [dict(kind="amend", accept="按 S-019 的行数计算"),
+                  dict(kind="trace", revision={"source":"S-020"}),
+                  dict(kind="note", next="提醒 S-021")]
+        text = history.dependency_text(doc, events)
+        for sid in ("S-018", "S-019", "S-020"):
+            self.assertIn(sid, text)
+        self.assertNotIn("S-021", text)
+
+    def test_known_versions_only(self):
+        record = dict(id="S-001", rules=next(iter(history.RELEASES)))
+        self.assertTrue(history.previous(record, {}))
+        self.assertFalse(history.previous(record, {"history":{"S-001":{}}}))
+        self.assertFalse(history.previous(dict(record,rules="unknown"), {}))

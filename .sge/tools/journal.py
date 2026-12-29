@@ -1051,6 +1051,10 @@ def pages(record, state, final=None):
         if "intake" in record["route"]:
             end += ["", "审查状态以当前候选为准，恢复时用 resume 重核工作树和范围。"]
         if enhanced:
+            if final.get("history_notes"):
+                end += ["", "## 历史边界", "", "旧任务保留原结论，本次关单不证明旧成果仍适用。"]
+                for sid, reason in final["history_notes"].items():
+                    end.append("- " + md(sid) + " · " + md(reason))
             end += closeout.handover(state, final)
     if expanded:
         if view:

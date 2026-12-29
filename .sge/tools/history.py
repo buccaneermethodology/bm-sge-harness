@@ -1,5 +1,6 @@
 """历史原件只读。核对仓外保存的旧快照、升级清单和当前适用条件。"""
 import os
+import re
 from . import changes, board, journal, scope
 from .common import load, require, safe
 from .verification import independent, inventory, ledger, epoch, pin, policy
@@ -78,6 +79,20 @@ def verifier(source):
     runtime = {name: value for name, value in tools.items()
                if ".sge/tools/" + name not in TEMPLATE_ONLY}
     return pin([changes.identity(source, ".sge/sge.py"), runtime])
+
+
+# 已发行规则组合，只用于辨识旧记录，不授予当前验收或路径所有权。
+RELEASES = {'1b8e33aaa18e7343d252d0919399c178896d366629d58f9e075ff2681ac49605': '0.5.0',
+ '850e89e4ce6706e77140fc0d5143b374d414b6654d168daae68b94d3744681a3': '0.6.0',
+ '9beacd78e8624a9f959a6f62f0e38d377be35995e5a060b78c21c1d669443bd8': '0.10.0',
+ 'b0fb73f4328813093b5932c513577bd3eaa879276f300995a049350c5a6cd315': '0.7.0',
+ 'd0997e8e7641a9650121aaef13d072385b4c22d70d638f1e5228d814eaa5ab03': '0.8.0',
+ 'dc5c852afbaa83b43d6e84ba5525949ca58faf7ee792893ad28ca14451580f0d': '0.9.0'}
+PREVIOUS = "5ab554840f78aae95657c66570879483308d621f8be6f2405976468cb789febd"
+
+
+def previous(record, host):
+    return record["id"] not in host.get("history", {}) and record["rules"] in RELEASES
 
 
 def current_tool(root, source, record):
@@ -190,6 +205,10 @@ def verify(root, source, skills, config, rows, sid, host, upgrades, state, final
     from . import lifecycle
     candidate = final["candidate"]
     old = sid in host.get("history", {}) or not current_tool(root, source, record)
+    if old and previous(record, host):
+        return dict(history="recorded", historical_rules=record["rules"], current="not_reverified",
+                    historical_version=RELEASES[record["rules"]], successors=[], owned=[],
+                    reason="旧版已关单，未按新版重验。原交付不能作为本次变更依据。", may_publish=False)
     if old:
         archive = origin(root,host,sid,row,record,candidate)
         review_current(root,host,sid,record,archive,candidate)
@@ -228,7 +247,22 @@ def unrelated(host, sid, other, paths, epoch_id, remote, participants):
                 set(proof["remote"]) | set(proof["remote_dependencies"])))
 
 
-def local(root, source, skills, config, sid, rows, delta):
+def dependency_text(current, events):
+    # 核对原始范围、逐项条件、追加和修订。一般交接备注不是新义务。
+    parts = [current.get(k) for k in ("goal", "accept", "contract", "intent", "plan")]
+    parts.append(current.get("registration", {}).get("row", [])[-1:])
+    parts.extend(e for e in events if e["kind"] == "amend" or e.get("revision"))
+    return " ".join(map(str, parts))
+
+
+def agreed(reason):
+    # 本参数由执行者据用户当次原话填写，仅筛查明显冲突，不验证身份。
+    text = re.sub(r"\s", "", reason)
+    return (bool(re.search(r"(?:用户|授权人|负责人|我)(?:已|明确|口头|书面|直接|确认)*(?:同意|批准|允许|接受|授权)", text))
+            and not re.search(r"拒绝|不同意|反对|尚未|未获|未同意|未授权|撤回|撤销|暂缓|待定|待确认|待批准|待用户|不批准|不允许|不接受|不授权|否决|[？?]|请问|如果|假如|是否", text))
+
+
+def local(root, source, skills, config, sid, rows, delta, exceptions=()):
     """做单项决定前，区分已证无关与未知，故障不能在任务收尾时消失。"""
     from . import lifecycle
     host = host_data(root)
@@ -236,6 +270,18 @@ def local(root, source, skills, config, sid, rows, delta):
     absent = missing(host, rows)
     require(not absent, "missing_historical_task: " + ", ".join(absent))
     gaps = {}
+    consent = {}
+    dest, current = lifecycle.record_for(root,sid,rows[sid][1])
+    events = journal.read(dest, current)["events"]
+    dependency = dependency_text(current, events)
+
+    def linked(other, paths=()):
+        return (bool(re.search(r"(?<![A-Za-z0-9])"+re.escape(other)+r"(?![0-9])", dependency, re.I))
+                or any(name in dependency for name in paths))
+
+    for key, reason in exceptions:
+        require(key != sid and key not in consent and agreed(reason), "bad_history_exception: 仅记录用户已明确同意的本次例外")
+        consent[key] = reason.strip()
     for other, (_,row) in rows.items():
         if other == sid or row[3] not in ("doing", "done"):
             continue
@@ -247,12 +293,24 @@ def local(root, source, skills, config, sid, rows, delta):
             failed = unresolved(state)
             if failed:
                 reason = failure_reason(other, state, failed)
+                if previous(rec, host) and not delta and not linked(other) and not scope.open_failures(state):
+                    # 仅本号工作记录，无产品差异。仍在全局保留旧失败。
+                    gaps[other] = reason + "。旧任务仍未解决，本项无产品差异且未声明依赖"
+                    continue
                 participants = [rec["builder"], lifecycle.record_for(root,sid,rows[sid][1])[1]["builder"]]
                 require(independent_failure(root,host,sid,other,delta,state,participants), reason)
                 gaps[other] = reason
             continue
         older = load(safe(dest,"completion.json"))["candidate"]
         shared = set(older).intersection(delta)
+        if not shared and previous(rec, host):
+            # 只读核对历史自身的原件和回执。后续版本可已另行修改其产品文件。
+            lifecycle.verify_pages(dest,rec,row)
+            if linked(other, older):
+                require(other in consent, "history_dependency: "+other+"，请核对依赖或由用户同意本次例外")
+            reason = consent.pop(other, None)
+            gaps[other] = ("用户同意本次例外，" + reason if reason else "未发现本项直接关联") + "。旧版已结项，未按新版重验"
+            continue
         if shared:
             require(host, "successor_authorization_required: "+other)
             for path in shared:
@@ -289,12 +347,17 @@ def local(root, source, skills, config, sid, rows, delta):
                     and not set(delta).intersection(load(safe(dest,"completion.json"))["candidate"]),
                     "related_history_unresolved: "+other+" "+str(exc))
             gaps[other] = str(exc)
+    require(not consent, "unused_history_exception")
     return gaps
 
 
 def authorize_active(root, source, rec, state, delta, operation):
     """重评绑定真实当前输入，每个动作重新核准，不改已有事件或角色。"""
     if current_tool(root, source, rec):
+        return
+    # 可用新版工具从项目外处理上一补丁版本的在途任务。项目本身必须仍与开工完全一致。
+    if (source != root and rec.get("verifier") == PREVIOUS and
+            RELEASES.get(rec["rules"]) == "0.10.0" and current_tool(root, root, rec)):
         return
     host = host_data(root)
     require(host, "rules_changed: current_review_required")
