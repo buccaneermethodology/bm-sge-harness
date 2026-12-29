@@ -26,6 +26,10 @@ def parser():
         help="inspect another checkout using this trusted toolset",
     )
     cmds = app.add_subparsers(dest="command", required=True)
+    test = cmds.add_parser("testing", help="只读选择治理检查项，不作验收或授权")
+    test.add_argument("--facts", nargs="+", default=["unknown"])
+    test.add_argument("--case", help="展开一条用例")
+    test.add_argument("--compare", action="store_true", help="从 stdin 比对独立委托、活动、登记、调用")
     cmds.add_parser("evaluation-example", help="输出结构评估正反例，不写入项目")
     cmds.add_parser("customize", help="从标准输入读取直接用户要求，追加项目差异")
     cmds.add_parser("rules", help="显示当前规则及来源").add_argument("--work", nargs="+")
@@ -221,6 +225,9 @@ def main(args):
         return customization.capture(project, json.load(sys.stdin, object_pairs_hook=unique))
     view = customization.runtime(SOURCE, project, config, args)
     config = dict(config, **view["machine"])
+    if cmd == "testing":
+        from tools import governance_testing
+        return governance_testing.plan(SOURCE, args, view)
     if cmd == "rules":
         return view
     from tools import manual_continuation as manual, scope_transaction as tx
