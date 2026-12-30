@@ -1,36 +1,18 @@
-"""新外发通过事件的宿主证明。普通 CLI 无受信宿主，默认拒绝。"""
-
-from contextlib import contextmanager
-from contextvars import ContextVar
-from datetime import datetime, timedelta, timezone
-import json
+"""只读回放旧版已保存的外发事件，不接入证明服务。"""
+from datetime import datetime, timedelta
 import re
 import unicodedata
 
-from .common import digest, encoded, require, unique
+from .common import digest, encoded, require
 
 
 KEY = "action_proof"
 MAX_AGE = timedelta(seconds=30)
-_HOST_LOOKUP = ContextVar("sge_action_proof_lookup", default=None)
 _EVENT_FIELDS = (
     "kind", "owner", "previous", "item", "entry", "input", "observed",
     "outcome", "evidence", "before", "counterexample", "sha256", "candidate",
 )
 _ITEM_FIELDS = ("expected", "source", "level", "external", "authorization", "target")
-
-
-@contextmanager
-def host_session(lease):
-    """宿主进程内的入口。lease 持有授权源的同一撤销锁，直到登记命令退出。"""
-    require(_HOST_LOOKUP.get() is None, "action_proof_host_already_bound")
-    with lease as lookup:
-        require(callable(lookup), "action_proof_host_invalid")
-        token = _HOST_LOOKUP.set(lookup)
-        try:
-            yield
-        finally:
-            _HOST_LOOKUP.reset(token)
 
 
 def text(value):
@@ -53,11 +35,6 @@ def timestamp(value):
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
         raise ValueError("action_proof_invalid_time") from exc
-
-
-def worktree_id(root):
-    stat = root.stat()
-    return digest(encoded([str(root.resolve()), stat.st_dev, stat.st_ino]))
 
 
 def binding(record, target, event, worktree):
@@ -110,20 +87,6 @@ def verify(receipt, request, record, target, event, recorded_at):
     require(start <= happened <= checked <= recorded < end, "action_proof_outside_validity")
     require(recorded - checked <= MAX_AGE, "action_proof_stale")
     return dict(source=grant["source"], target=grant["target"])
-
-
-def create(root, dest, record, target, event):
-    lookup = _HOST_LOOKUP.get()
-    require(lookup is not None, "action_proof_host_required: 受信宿主未接入，外发可记录为受阻")
-    request = binding(record, target, event, worktree_id(root))
-    raw = lookup(request.copy(), dest / event["evidence"])
-    require(isinstance(raw, bytes), "action_proof_host_invalid")
-    receipts = json.loads(raw, object_pairs_hook=unique)
-    require(isinstance(receipts, list) and len(receipts) == 1, "action_proof_unique_receipt_required")
-    receipt = receipts[0]
-    at = datetime.now(timezone.utc).isoformat()
-    authority = verify(receipt, request, record, target, event, at)
-    return authority, dict(recorded_at=at, receipt=receipt)
 
 
 def replay(record, target, event):

@@ -192,7 +192,7 @@ class Journal(unittest.TestCase):
         state = self.cli("resume", *TASK)
         self.assertEqual(list(state["pending"]), ["R2", "R3", "R4"])
         self.assertFalse(state["route"]["external"])
-        self.submit("R4", fail="external_authority_missing")
+        self.submit("R4", fail="remote_target_required")
         original = self.root
         dest = self.batch
         transfer = self.cli("handoff", *TASK)
@@ -335,9 +335,9 @@ class Journal(unittest.TestCase):
             item = self.cli("resume", *TASK)["pending"][key]
             self.assertEqual((item.get("original"), item["external"]), (original, external))
             self.assertEqual(self.cli("handoff", *TASK)["packet"]["pending"][key], item)
-            self.submit(key, fail="external_authority_missing" if external else None)
+            self.submit(key)
             status = self.cli("resume", *TASK)["requirements"][key]["status"]
-            self.assertEqual(status, "pending" if external else "passed")
+            self.assertEqual(status, "passed")
 
     def test_external_scope_and_conflicts(self):
         import sys

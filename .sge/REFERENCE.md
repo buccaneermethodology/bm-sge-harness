@@ -70,7 +70,11 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 
 常规任务不默认前审。跨仓复用的通用成果定稿前须独立语义审查，改变已生效约定的高风险任务须联合前审，分别核实原意与实施准入，交付后另验。明确冲突只暂停受影响的放行，保留原件和可继续工作。无需签署。默认采用风险分级。项目明确配置冲突时核对来源，勿覆盖已有项目决定。保留策略的升级路径须另对照旧文字。用 `observe --id S-001 --evidence 事实.json` 追加带来源的事实。用 `gate --id S-001 --phase semantic` 核对定稿条件，实施与验收分别用 admission、acceptance。历史证据不足不补造。
 
-仅显式抽取任务在 route 或 start 加 `--domain extract`。维护者先核实项目范围及阶段，在仓库外的受信目录 SGE_CONTROL_ROOT 提供 extraction.json，例如 `{"version":1,"goal":"提取字段","stages":["提取","核对"],"exclusions":["发布"]}`。目标须与 --goal 相同，阶段和排除项不能交叉。恢复和收尾重核首次合同，变动后暂停该任务。其他任务不读这份合同。阶段映射不代表任何批准。结构评估正反例见 [安装说明](INSTALL.md)。
+仅需要附加核验的任务在 start 加 `--controls`。先在本地 `Dashboard/Controls/S-001/`（换成实际编号）准备 `contract.json` 和相应模块材料。为避免账本、收件记录或审计输出改变被测版本，在该目录新建仅含一行 `*` 的 `.gitignore`，先确认其中没有已跟踪的文件。自行妥善保留原件。旧任务可沿用 `SGE_CONTROL_ROOT` 指定的仓外原目录，或将原件和已有账本完整移至上述本地目录后取消该变量。显式设置时优先使用旧目录，抽取合同也从该目录读取。仍须匹配首次合同摘要，缺少证据时保留待核。无需授信服务。
+
+`budget` 只在本地核对目标并按冻结的额度和次数记账，不再要求 grant.json。预留不授权扣费或调用，执行前仍须核实用户授权和剩余额度。`receive` 读回候选并记录接收者自述，`audit` 按已记事件生成脱敏记录。两者都不能代替独立审查。
+
+仅显式抽取任务在 route 或 start 加 `--domain extract`。维护者先核实项目范围及阶段，在项目内提供 `Dashboard/Controls/extraction.json`，例如 `{"version":1,"goal":"提取字段","stages":["提取","核对"],"exclusions":["发布"]}`。目标须与 --goal 相同，阶段和排除项不能交叉。恢复和收尾重核首次合同，变动后暂停该任务。其他任务不读这份合同。阶段映射不代表任何批准。结构评估正反例见 [安装说明](INSTALL.md)。
 
 ## 后继版本的独立复核
 

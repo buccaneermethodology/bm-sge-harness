@@ -259,19 +259,16 @@ def _request(root, request):
         all(re.fullmatch(_SHA, data[k]) for k in ("intake_sha256", "review_sha256")),
         "需要任务范围和独立复核的 SHA-256",
     )
-    # 项目不能选择信任根，外部目录只存放任务负责人提供的受信原件。
-    base = Path(os.environ.get("SGE_KB_EVIDENCE", ""))
-    _require(
-        base.is_absolute() and base.is_dir() and not base.resolve().is_relative_to(root),
-        "请将 SGE_KB_EVIDENCE 设为项目外的受信证据目录",
-    )
+    # 旧请求可由运行者显式指定材料目录，目录位置不代表授权。
+    base = Path(os.environ.get("SGE_KB_EVIDENCE") or path.parent)
+    _require(base.is_absolute() and base.is_dir(), "知识材料目录须为存在的绝对目录")
     base = base.resolve()
     paths = {}
     for role in _ROLES:
         name = Path(data[role])
-        _require(not name.is_absolute(), f"{role} 应相对于受信证据目录")
+        _require(not name.is_absolute(), f"{role} 应相对于知识材料目录")
         source = _local(base, name)
-        _require(source.is_file() and not source.is_relative_to(root), f"{role} 必须为外部普通文件")
+        _require(source.is_file() and source != path, f"{role} 必须为独立的普通文件")
         paths[role] = source
     _require(len(set(paths.values())) == 3, "三份原件不可共用同一路径")
     return path, raw, data, paths

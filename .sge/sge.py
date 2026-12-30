@@ -98,7 +98,7 @@ def parser():
     trace.add_argument("--sync",action="store_true")
     trace.add_argument("--file",type=Path)
     cmds.add_parser("recover-scope").add_argument("--transaction",required=True)
-    p.add_argument("--controls", action="store_true", help="冻结宿主提供的任务核验条件")
+    p.add_argument("--controls", action="store_true", help="冻结本地可选任务核验条件")
     for name in ("budget","receive","audit"):
         op = cmds.add_parser(name)
         op.add_argument("--id",required=True)

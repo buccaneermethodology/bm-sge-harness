@@ -147,6 +147,27 @@ class KnowledgeTests(unittest.TestCase):
                         knowledge.verify_delta(self.root, self.base, self.request)
                     run.assert_not_called()
 
+    def test_request_directory_and_legacy_override(self):
+        self.inputs()
+        folder = self.root / "任务"
+        folder.mkdir()
+        request = folder / "request.json"
+        request.write_bytes(self.request.read_bytes())
+        for role in knowledge._ROLES:
+            (folder / self.data[role]).write_bytes(b"{}")
+        self.assertEqual(knowledge._request(self.root, request)[3]["review"].parent, self.external)
+        os.environ.pop("SGE_KB_EVIDENCE")
+        self.assertEqual(knowledge._request(self.root, request)[3]["review"].parent, folder)
+        for name in ("../request.json", str(self.request), "record.json"):
+            request.write_text(json.dumps(self.data | {"review": name}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                knowledge._request(self.root, request)
+        request.write_bytes(self.request.read_bytes())
+        (folder / "review.json").unlink()
+        (folder / "review.json").symlink_to(self.external / "review.json")
+        with self.assertRaises(ValueError):
+            knowledge._request(self.root, request)
+
     def test_untrusted_root_or_checker(self):
         self.inputs()
         with patch.object(subprocess, "run") as run:
@@ -205,6 +226,11 @@ class KnowledgeTests(unittest.TestCase):
     def test_real_checker_rejects_unbound_input(self):
         self.inputs()
         skill = Path(os.environ["SGE_KB_TEST_SKILL"])
+        with self.assertRaisesRegex(ValueError, "KB-DELTA-BINDING"):
+            knowledge.verify_delta(self.root, skill, self.request)
+        for role in knowledge._ROLES:
+            (self.root / self.data[role]).write_bytes(b"{}")
+        os.environ.pop("SGE_KB_EVIDENCE")
         with self.assertRaisesRegex(ValueError, "KB-DELTA-BINDING"):
             knowledge.verify_delta(self.root, skill, self.request)
         self.data["intake_sha256"] = digest(b"{}")

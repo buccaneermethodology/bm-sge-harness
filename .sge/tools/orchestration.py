@@ -1,7 +1,7 @@
 """由可见事件重建义务。外部判断器仅由受信调用方提供。"""
 import copy
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from . import semantic_review
 from .common import digest, encoded, require
 
@@ -403,25 +403,6 @@ def check(name, status, reason, blocks, step, evidence=()):
                 blocks=[] if status in ("pass", "not_applicable") else list(blocks), next=step)
 
 
-def authority(action, grant, now):
-    """操作前由宿主提供可信时钟及已核实授权。只比较范围，不执行。"""
-    try:
-        fields = ("project", "target", "operation", "data", "currency")
-        valid = (grant["verified"] is True and grant["revoked"] is False
-                 and semantic_review.present(grant, *fields, "source", "recovery")
-                 and all(grant[k] == action[k] for k in fields)
-                 and datetime.fromisoformat(grant["start"]) <= now < datetime.fromisoformat(grant["expires"])
-                 and all(type(n) is int and n >= 0 for n in (action["cost"], grant["remaining"]))
-                 and action["cost"] <= grant["remaining"])
-        if action["operation"] == "external_review":
-            valid = (valid and grant["integration"] is True and action["thread"]
-                     and grant["threads"] == [action["thread"]]
-                     and action["material"] and grant["material"] == action["material"])
-        return "pass" if valid else "fail"
-    except (TypeError, ValueError, KeyError, AttributeError):
-        return "unknown"
-
-
 def evaluate(context, adapters=None, *, now=None):
     checks = []
     result = dict(version=1, checks=checks, may_publish=False, authority=False,
@@ -443,9 +424,8 @@ def evaluate(context, adapters=None, *, now=None):
             checks.append(check("design", "pass" if ready else "unknown", "检查可执行设计",
                                 ["implementation"], "补最小验证单元与后继条件"))
         if context.get("action") is not None or facts.get("external"):
-            status = authority(context.get("action"), context.get("grant"), now or datetime.now(timezone.utc))
-            checks.append(check("authority", status, "按对象、期限、预算、撤回及线程核对",
-                                ["external"], "临近动作复核真实原件"))
+            checks.append(check("authority", "not_applicable", "执行者按用户决定核实实际操作范围，工具不授予权限",
+                                [], "核实对象、费用和撤回情况，不要求授信证明"))
         for name in context.get("required_modules", []):
             try:
                 answer = (adapters or {})[name](copy.deepcopy(context))

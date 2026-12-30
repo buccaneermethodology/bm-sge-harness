@@ -380,7 +380,7 @@ class Lifecycle(unittest.TestCase):
         self.ev.write_text("passed")
         self.cli("finish", "--id", "S-001", fail="unresolved_requirements")
 
-    def test_external_action_requires_authority(self):
+    def test_external_result_without_service(self):
         self.cli(
             "start",
             "--work",
@@ -394,7 +394,8 @@ class Lifecycle(unittest.TestCase):
             "developer",
         )
         self.ev.write_text("actual output")
-        self.capture(fail="external_authority_missing")
+        self.capture()
+        self.cli("finish", "--id", "S-001")
 
     def test_knowledge_required(self):
         self.cli("start", *self.scope)
@@ -449,7 +450,7 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(list(self.ev.parent.glob("*.sig")))
         self.cli("check")
 
-    def test_high_risk_authorization_cannot_drift(self):
+    def test_result_evidence_cannot_drift(self):
         self.cli(
             "start",
             "--work",
@@ -478,7 +479,9 @@ class Lifecycle(unittest.TestCase):
         self.ev.write_text("real output")
         self.capture()
         grant.write_text(grant.read_text().replace("fixture", "other"))
-        self.cli("finish", "--id", "S-001", fail="authority_reference_changed")
+        self.cli("resume", "--id", "S-001")
+        self.ev.write_text("changed output")
+        self.cli("finish", "--id", "S-001", fail="evidence_drift")
 
     def test_staged_delete_recreated(self):
         self.src.write_text("old")

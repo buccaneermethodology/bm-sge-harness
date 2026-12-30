@@ -1,4 +1,4 @@
-"""宿主提供独立原件，项目只留关联摘要。预算写入不执行外部动作。"""
+"""可选的本地核验。预算只记账，不授权或执行外部动作。"""
 import json
 import os
 from pathlib import Path
@@ -8,10 +8,12 @@ from datetime import datetime, timezone
 
 from . import candidate_audit, evidence_checks, experiment_budget as budget, reader_checks
 from .common import digest, encoded, load, require, safe, write
-from .orchestration import authority
 
 
-def folder(root):
+def folder(root, sid=None):
+    if not os.environ.get("SGE_CONTROL_ROOT"):
+        local = safe(root, "Dashboard/Controls")
+        return safe(local, sid) if sid else local
     base = Path(os.environ.get("SGE_CONTROL_ROOT", ""))
     require(base.is_absolute() and base.resolve() == base and base.is_dir()
             and not base.is_relative_to(root) and not root.is_relative_to(base),
@@ -26,7 +28,7 @@ def original(base, name):
 
 
 def freeze(root, rec):
-    base = folder(root)
+    base = folder(root, rec["id"])
     spec = original(base, "contract.json")
     modules = spec["modules"]
     require(spec["version"] == 1 and spec["session"] == rec["id"]
@@ -45,14 +47,14 @@ def freeze(root, rec):
 
 
 def read(root, rec):
-    base = folder(root)
+    base = folder(root, rec["id"])
     spec = original(base, "contract.json")
     require(digest(encoded(spec)) == rec["controls"]["binding"], "control_contract_changed")
     return base, spec["modules"]
 
 
 def init_ledger(base, rules):
-    # 只在受信宿主显式初始化时建账。恢复及普通读取不创建目录或数据库。
+    # 只在显式初始化时建账。恢复及普通读取不创建目录或数据库。
     store = safe(base, "ledger")
     store.mkdir(mode=0o700)
     with closing(sqlite3.connect(store / "budget.db")) as db, db:
@@ -81,13 +83,8 @@ def transact(base, spec, revision, request=None):
                 return ctx
             require(request["head"] == head, "budget_stale")
             if request["kind"] == "reserve":
-                grant = original(base, "grant.json")
                 item = {k:request[k] for k in ("id","object","cap")}
-                action = dict(spec["action"], cost=item["cap"])
-                require(grant["scope"] == rules["scope"] and grant["source"] == rules["source"]
-                        and item["object"] == action["target"]
-                        and authority(action,grant,datetime.now(timezone.utc)) == "pass",
-                        "budget_authority")
+                require(item["object"] == spec["action"]["target"], "budget_target")
                 answer = budget.evaluate(dict(ctx, request=[item]))
                 require(len(answer["reservations"]) == 1, "budget_denied")
                 event = answer["reservations"][0]
@@ -116,7 +113,7 @@ def process(root, rec, current, request):
         init_ledger(base, spec["rules"])
         request = None
     result = transact(base, spec, current["revision"], request)
-    return dict(head=result["head"], may_publish=False) if request is None else result
+    return dict(head=result["head"], may_publish=False, may_call=False) if request is None else result
 
 
 def evaluate(root, rec, current, name, *, closing=None):

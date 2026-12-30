@@ -11,7 +11,7 @@
 | --- | --- |
 | 新仓还没有真实 Git 基线 | 先审初版来源、授权与适用范围，重建阅读页并核对证据边界。增量核验尚不可用。不能造提交、填占位摘要、拿候选当旧版或代写批准、复核来取通过。 |
 | 沿用轻量约定 | 在原任务中写明范围、差异、影响判断、正反例、授权与残留问题。执行者核对原件并留下结论。使用已有的任务入口，无需为了这一条改用整套机器合同。 |
-| 已采用完整机器合同 | 按项目合同核验实际基线和候选，使用指定的受信输入与独立复核。下方命令可单独核对知识增量。若项目另有签名、范围或收尾检查，继续履行。 |
+| 已采用完整机器合同 | 按项目合同核验实际基线和候选，使用任务原件与独立复核。下方命令可单独核对知识增量。无需签名或授信服务。 |
 | 高风险规则变化 | 必须核验知识影响。先确认规则负责人、变更授权和禁止行为，再对照新旧规则核对允许、拒绝和兼容路径。由执行者按项目已采用的方式核验。缺少必需基线、权限或证据时保留待处理，不得在机器检查失败后改走轻量路径。 |
 
 任务里的 `updated` / `unchanged` 用来说明知识源是否有改动。独立检查器的 `complete` / `no_update` 表达另一件事，即已申报的变化是否有证据支持相应处置。两者不能互填。任务登记、产品验收和发布授权各自按原约定执行。
@@ -48,9 +48,9 @@ python3 -I -B "$KB_SKILL/scripts/check_kb_delta.py" \
 
 保留输出中的 `candidate`、`paths`、`changed_paths`。核对改名两端、删除、新增以及范围外排除理由。提交模式的 `workspace_paths` 留空，工作区模式照录 `paths`。`kb_roots` 至少包含 `kb`。将请求放在候选范围外的项目内本地控制目录，避免把快照标识写回被计算的文件。不要把实际变化藏在被排除的目录。
 
-### 2. 取得三份外部受信原件
+### 2. 准备三份任务原件
 
-按技能的 `references/KB-DELTA.md` 和 `references/contracts/kb-delta-{intake,record,review}-v1.schema.json` 准备。由维护者在项目外设置专用的 `SGE_KB_EVIDENCE` 绝对目录。它只应存放经过核实的交接文件，候选作者不能自行改写受信原件。不要把项目目录、个人主目录或整个临时目录设为信任范围。
+按技能的 `references/KB-DELTA.md` 和 `references/contracts/kb-delta-{intake,record,review}-v1.schema.json` 准备。默认将三份原件放在请求旁，例如下例的 `.local/`，避开候选快照以免自引用。旧任务可继续设置 `SGE_KB_EVIDENCE` 指向原绝对目录。显式目录优先，缺件时停止，不混用两个目录。
 
 | 原件 | 提供者与核对要点 |
 | --- | --- |
@@ -60,7 +60,7 @@ python3 -I -B "$KB_SKILL/scripts/check_kb_delta.py" \
 
 ### 3. 写请求并核验
 
-请求严格包含以下八个字符串字段。尖括号内容必须由可信交接替换。三个文件名均相对于 `SGE_KB_EVIDENCE`，可以包含子目录。两个摘要由任务负责人、独立复核者分别通过受信渠道提供。仅凭请求自己填的值无法证明身份，运行者还要核实任务、候选、批准和交接来源。
+请求严格包含以下八个字符串字段。三个文件名相对于所选目录，可包含子目录，禁止上跳和链接。按实际原件计算两个摘要。仅凭请求自己填的值无法证明身份，运行者还要核实任务、候选、批准和交接来源。
 
 ```json
 {
@@ -70,15 +70,15 @@ python3 -I -B "$KB_SKILL/scripts/check_kb_delta.py" \
   "intake": "intake.json",
   "record": "record.json",
   "review": "review.json",
-  "intake_sha256": "<受信范围原件的 64 位小写 SHA-256>",
+  "intake_sha256": "<范围原件的 64 位小写 SHA-256>",
   "review_sha256": "<独立复核原件的 64 位小写 SHA-256>"
 }
 ```
 
-以下三种核验方式按场景选一种。`EVIDENCE_DIR` 由受信环境提供。第一种在受信项目中使用项目锁定版。第二种仅在用户明确指定本次使用全局知识技能时使用，按[全局来源规则](INSTALL.md)核验，仍须满足检查器和合同摘要要求。第三种从独立受信基线调用，`KB_SKILL` 指向基线的已审核技能。
+以下三种核验方式按场景选一种。第一种在受信项目中使用项目锁定版。第二种仅在用户明确指定本次使用全局知识技能时使用，按[全局来源规则](INSTALL.md)核验，仍须满足检查器和合同摘要要求。第三种从独立受信基线调用，`KB_SKILL` 指向基线的已审核技能。
 
 ```sh
-export SGE_KB_EVIDENCE="$EVIDENCE_DIR"
+# 旧任务才按需设置 SGE_KB_EVIDENCE，新任务默认留空
 # 1. 项目默认
 python3 -B .sge/sge.py kb-check --request .local/kb-request.json
 
@@ -108,7 +108,7 @@ SGE_KB_TEST_SKILL="$KB_SKILL" python3 -B .sge/tests/test_knowledge.py -v
 
 ## 核对外层源和现行阅读入口
 
-采用 reader-v1 的项目可以让受信宿主在开工时，把下面两项放进项目外合同的 `modules.reader`。原来的 `directory` 指向现行目录，例如 `kb/docs/阅读 演练`，`requirements` 仍指定版本和有序场景。两个字段可独立选用。执行者从 `resume` 的 `assessment.checks` 查看 reader 的核对范围和逐项差异。单独调用 `reader_checks.evaluate` 核对外层绑定时还需传入 `project=项目根` 和 `root=现行目录`。
+采用 reader-v1 的项目可以在开工时把下面两项放进任务合同的 `modules.reader`。原来的 `directory` 指向现行目录，例如 `kb/docs/阅读 演练`，`requirements` 仍指定版本和有序场景。两个字段可独立选用。执行者从 `resume` 的 `assessment.checks` 查看 reader 的核对范围和逐项差异。单独调用 `reader_checks.evaluate` 核对外层绑定时还需传入 `project=项目根` 和 `root=现行目录`。
 
 ```json
 {

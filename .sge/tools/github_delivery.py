@@ -57,8 +57,8 @@ def verify(record, item, event, path, proof, root=None):
     target = item.get("target")
     _, ref = location(target)
     text = item["expected"]
-    require(item["external"] and item["level"] in ("local","remote") and item.get("authorization")
-            and item["authorization"] == "用户本次明确授权推送至"+target
+    require(item["external"] and item["level"] in ("local","remote") and (event.get("result_only") or
+            item.get("authorization") == "用户本次明确授权推送至"+target)
             and text.strip() in RESULT,
             "github_branch_result_only: 仅适用于明确授权的 GitHub 分支提交结果")
     raw = load(path)

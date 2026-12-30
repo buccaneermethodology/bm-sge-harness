@@ -1,5 +1,4 @@
 """SP-002 受理、变更、权限与适配器对照。"""
-from datetime import datetime, timezone
 import json
 import shutil
 from pathlib import Path
@@ -39,10 +38,10 @@ class Checks(unittest.TestCase):
         table = dict(accept="请评价模型生成的出库表。")
         self.assertFalse(flow.amendment_facts(partial, middle)["generated_artifact"])
         self.assertTrue(flow.amendment_facts(table, middle)["generated_artifact"])
-        for version, expected in ((2, False), (3, False), (4, False), (5, True)):
+        for version, expected in ((2, False), (3, False), (4, False), (5, True), (6, True)):
             facts = flow.amendment_facts(dict(partial, finding_version=version))
             self.assertEqual(facts["generated_artifact"], expected)
-        for invalid in (None, True, False, -1, 0, 2.0, "5", 6):
+        for invalid in (None, True, False, -1, 0, 2.0, "5", flow.FINDING_VERSION + 1):
             with self.subTest(version=invalid), self.assertRaisesRegex(ValueError, "unsupported_finding_version"):
                 flow.amendment_facts(dict(partial, finding_version=invalid))
 
@@ -221,20 +220,12 @@ class Checks(unittest.TestCase):
         self.assertEqual(flow.intake("将允许覆盖改为禁止覆盖")["mode"],"joint")
         self.assertEqual(flow.intake("修改标点")["mode"],"ordinary")
 
-    def test_authority(self):
-        now = datetime(2026,1,2,tzinfo=timezone.utc)
-        action = dict(project="A",target="A",operation="external_review",thread="t",material="d",
-                      cost=1,currency="元",data="脱敏")
-        grant = dict(action, verified=True,revoked=False,source="receipt",recovery="restore",
-                     start="2026-01-01T00:00:00+00:00", expires="2026-01-03T00:00:00+00:00",
-                     remaining=1,threads=["t"],integration=True)
-        self.assertEqual(flow.authority(action,grant,now), "pass")
-        for mod in (dict(project="B"),dict(target="B"),dict(operation="write"),dict(cost=2),
-                    dict(material="x"),dict(thread="u")):
-            self.assertEqual(flow.authority(dict(action,**mod),grant,now),"fail")
-        for mod in (dict(revoked=True),dict(threads=["t","u"]),dict(expires=grant["start"])):
-            self.assertEqual(flow.authority(action,dict(grant,**mod),now),"fail")
-        self.assertEqual(flow.authority(action,{},now),"unknown")
+    def test_external_results_do_not_issue_or_require_grants(self):
+        for grant in (None, {}, {"verified": True}, {"revoked": True}):
+            result = flow.evaluate(dict(version=1, facts=dict(external=True), grant=grant))
+            row = next(x for x in result["checks"] if x["id"] == "authority")
+            self.assertEqual((row["status"],row["blocks"]), ("not_applicable",[]))
+            self.assertFalse(result["authority"] or result["may_publish"])
 
     def test_modules(self):
         ctx = dict(version=1,facts=dict(design=True),required_modules=["reader"])

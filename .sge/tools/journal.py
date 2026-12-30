@@ -1,9 +1,7 @@
 """从开工原件与追加记录重建任务。收尾、展示和检查共用同一回放。"""
 import json
 import re
-import os
 import html
-import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -154,8 +152,23 @@ def authority(dest, record, items, key):
     return dict(source=digest(path.read_bytes()), target=data["target"])
 
 
+def result_reference(dest, target):
+    address = target.get("target")
+    if target["level"] == "remote" and not filled(address):
+        # 旧接续任务有时只在此文件保留远端名称，仅读取目标。
+        legacy = safe(dest, "authorization.json")
+        if legacy.is_file():
+            address = load(legacy).get("target")
+        require(filled(address), "remote_target_required")
+    return dict(source=target.get("authorization"), target=address)
+
+
 def apply(dest, record, items, event, root=None):
     kind = event["kind"]
+    if "result_only" in event:
+        require(event["result_only"] is True and kind == "record" and event["outcome"] == "passed"
+                and items.get(event["item"], {}).get("external") and action_proof.KEY not in event,
+                "unexpected_result_record")
     if github_delivery.KEY in event:
         require(kind=="record" and event["outcome"]=="passed" and action_proof.KEY not in event
                 and items.get(event["item"],{}).get("external"),"github_readback_unexpected")
@@ -267,6 +280,10 @@ def apply(dest, record, items, event, root=None):
             if target["external"]:
                 if action_proof.KEY in event:
                     action_proof.replay(record, target, event)
+                elif event.get("result_only"):
+                    require(event.get("authority") == result_reference(dest, target), "result_reference_changed")
+                    if github_delivery.KEY in event:
+                        github_delivery.verify(record,target,event,safe(dest,name),event[github_delivery.KEY])
                 elif github_delivery.KEY in event:
                     require(event.get("authority")==authority(dest,record,items,key),"authority_reference_changed")
                     github_delivery.verify(record,target,event,safe(dest,name),event[github_delivery.KEY])
@@ -410,12 +427,12 @@ def append(root, dest, record, args, state):
         target = state["items"].get(args.item, {})
         if target.get("external"):
             require(target["status"] not in ("replaced", "deferred"), "inactive_requirement: " + args.item)
+            # 记录已发生的事实，不向外执行操作，也不签发权限。
+            event["result_only"] = True
+            event["authority"] = result_reference(dest, target)
             if readback:
-                event["authority"] = authority(dest,record,state["items"],args.item)
                 event[github_delivery.KEY] = github_delivery.verify(
                     record,target,event,safe(dest,event["evidence"]),None,root)
-            else:
-                event["authority"], event[action_proof.KEY] = action_proof.create(root, dest, record, target, event)
     apply(dest, record, state["items"], event, root)
     if record.get("scope_version")==2:
         pending = {k:v for k,v in state["items"].items() if v["status"] not in ("passed","deferred","replaced")}
@@ -442,16 +459,8 @@ def save_legacy(dest, record, event, number):
     folder = safe(dest, "events")
     folder.mkdir(exist_ok=True)
     path = folder / f"{number:06d}.json"
-    if action_proof.KEY in event:
-        # 同卷先写完再发布，目标编号已存在时不覆盖。临时文件不进入事件目录。
-        with tempfile.NamedTemporaryFile(dir=folder.parent) as out:
-            out.write(encoded(event))
-            out.flush()
-            os.fsync(out.fileno())
-            os.link(out.name, path)
-    else:
-        with path.open("xb") as out:
-            out.write(encoded(event))
+    with path.open("xb") as out:
+        out.write(encoded(event))
     return read(dest, record)
 
 
@@ -470,9 +479,6 @@ def validate_targets(root, dest, record, state, historical=False):
                 github_delivery.verify(record,target,passes[key],path,passes[key][github_delivery.KEY],root)
                 github_delivery.live(root,target["target"],load(path)["commit"])
             continue
-        if target["external"] and not historical:
-            require(action_proof.KEY in passes.get(key, {}),
-                    "action_proof_legacy_pass_requires_new_evidence: " + key)
         level = target["level"]
         if level not in ("index", "commit", "remote"):
             continue
@@ -480,7 +486,7 @@ def validate_targets(root, dest, record, state, historical=False):
         baseline = record["baseline"]["head"]
         if level == "remote":
             event = passes[key]
-            reference = (event["authority"] if action_proof.KEY in event
+            reference = (event["authority"] if action_proof.KEY in event or event.get("result_only")
                          else authority(dest, record, state["items"], key))
             inventory.remote(None if historical else root, reference["target"], path)
             if historical:

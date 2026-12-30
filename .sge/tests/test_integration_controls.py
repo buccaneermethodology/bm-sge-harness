@@ -1,4 +1,4 @@
-"""真实 CLI、隔离的受信原件、跨进程预算。无外部调用。"""
+"""真实 CLI、本地核验文件、跨进程预算。无外部调用。"""
 import json
 import os
 from pathlib import Path
@@ -104,6 +104,24 @@ class Integrated(unittest.TestCase):
         return subprocess.run([sys.executable,".sge/sge.py","budget",*ID],cwd=self.root,
              env=self.env,capture_output=True,input=encoded(msg))
 
+    def local_files(self):
+        self.env.pop("SGE_CONTROL_ROOT")
+        self.host = self.root / "Dashboard/Controls/S-001"
+        self.host.mkdir(parents=True)
+        (self.host / ".gitignore").write_text("*\n")
+
+    def test_local_receive(self):
+        self.local_files()
+        self.test_receive()
+
+    def test_local_budget(self):
+        self.local_files()
+        self.test_budget()
+
+    def test_local_audit(self):
+        self.local_files()
+        self.test_external_observation()
+
     def test_budget(self):
         fp=experiment_budget.fingerprint
         plan=dict(candidate=self.rev,debug=[],holdout=["x"],controls=["a","b"],baseline="old",
@@ -116,9 +134,8 @@ class Integrated(unittest.TestCase):
             cache=False,status="pass",ref=g,candidate=self.rev) for g in ["a","b"]])
         head=json.loads(self.budget(dict(kind="init")).stdout)["head"]
         msg=dict(kind="reserve",head=head,object="local",cap=6,id="a")
-        self.assertNotEqual(self.budget(msg).returncode,0)
-        self.put("grant.json",dict(action,source="approval",scope="one",verified=True,revoked=False,
-                 remaining=6,start="2020-01-01T00:00:00+00:00",expires="2099-01-01T00:00:00+00:00",recovery="stop"))
+        self.assertNotEqual(self.budget(dict(msg,object="other")).returncode,0)
+        self.assertNotEqual(self.budget(dict(msg,cap=7)).returncode,0)
         jobs=[]
         for k in ["a","b"]:
             p=subprocess.Popen([sys.executable,".sge/sge.py","budget",*ID],cwd=self.root,
@@ -128,6 +145,7 @@ class Integrated(unittest.TestCase):
         result=[json.loads(p.communicate()[0]) for p in jobs]
         win,=[r for r in result if "pending" in r]
         self.assertEqual(win["remaining"],0)
+        self.assertFalse(win["may_call"] or win["may_publish"])
         self.assertNotEqual(self.budget(dict(msg,head=win["head"],id="c")).returncode,0)
         # 真实进程在事务提交前退出。新连接必须读到原来的预留。
         db=self.host/"ledger/budget.db"

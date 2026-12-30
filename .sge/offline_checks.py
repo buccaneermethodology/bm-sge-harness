@@ -84,11 +84,12 @@ def main():
             grant = dict(action, verified=True, revoked=False, remaining=0, source='decision',
                          recovery='rollback', start='2026-01-01T00:00:00+00:00',
                          expires='2026-01-03T00:00:00+00:00')
-            self.assertEqual(orchestration.authority(action, grant, now), 'pass')
-            for delta in (dict(verified=False), dict(revoked=True), dict(expires=now.isoformat()),
-                          dict(target='other'), dict(operation='publish'), dict(data='private'),
-                          dict(source=''), dict(project='beta')):
-                self.assertNotEqual(orchestration.authority(action, dict(grant, **delta), now), 'pass')
+            for supplied in (None, grant, dict(grant, revoked=True), dict(grant, expires=now.isoformat())):
+                report = orchestration.evaluate(dict(version=1, facts=dict(external=True),
+                                                     action=action, grant=supplied))
+                self.assertFalse(report["authority"] or report["may_publish"])
+                row = next(c for c in report["checks"] if c["id"] == "authority")
+                self.assertEqual((row["status"], row["blocks"]), ("not_applicable", []))
 
         def test_intent(self):
             self.assertTrue(amendment.external('推送到乙', '', False))

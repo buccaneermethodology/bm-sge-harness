@@ -33,7 +33,7 @@ class Delivery(unittest.TestCase):
         self.run_cmd("git","remote","add","origin","https://github.com/org/project.git")
         self.cli("start","--work","research","--builder","reader","--goal","核对数据",
                  "--accept","本地核验版本","--accept","回读远端提交","--external","--local-item","R1",
-                 "--authorization","用户本次明确授权推送至"+target,"--target",target,"--counterexample","目标错误")
+                 "--target",target,"--counterexample","目标错误")
         self.ev.write_text("本地核验记录")
         self.src.write_text("data=1")
         self.commit()
