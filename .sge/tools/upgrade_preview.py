@@ -6,7 +6,6 @@ from .changes import SESSION
 
 
 def inspect(root: Path, source: Path) -> dict:
-    host = history.host_data(root)
     lines = safe(root, SESSION).read_text(encoding="utf-8").splitlines()
     rows = {row[0]: row for _, row in board.table(lines, 8, "S")}
     risks = []
@@ -22,19 +21,13 @@ def inspect(root: Path, source: Path) -> dict:
             record_error = type(exc).__name__
         else:
             record_error = None
-        archive = host.get("history", {}).get(sid)
-        current = host.get("current", {}).get(sid)
-        missing = []
-        if not archive:
-            missing.append("trusted_historical_archive")
-        if not current:
-            missing.append("independent_current_risk_review")
+        missing = ["record_unreadable"] if record_error else ["not_reverified"]
         if missing:
             folder = root / "Dashboard" / "Artifacts" / f"Goal-{sid}"
             risks.append({
                 "task": sid,
                 "status": row[3],
-                "owner": record.get("builder", (archive or {}).get("actor", "未知；需由可信登记人确认")),
+                "owner": record.get("builder", "未知"),
                 "missing_originals": missing,
                 "record_read_error": record_error,
                 "task_evidence_directory_exists": folder.is_dir(),
@@ -47,6 +40,6 @@ def inspect(root: Path, source: Path) -> dict:
         "tasks_reviewed": len(rows),
         "risk_count": len(risks),
         "risks": risks,
-        "isolation_rule": "仅存在路径不同不能证明隔离；预览不验证、不授予独立隔离豁免。",
-        "claim_ceiling": "根据当前登记和可见可信宿主材料列出缺口；不能证明旧任务可关闭或其他任务可放行。",
+        "isolation_rule": "实际影响由执行 Agent 核对，旧任务不决定本次状态。",
+        "claim_ceiling": "根据当前登记和本地记录列出缺口；不能证明旧任务可关闭或其他任务可放行。",
     }

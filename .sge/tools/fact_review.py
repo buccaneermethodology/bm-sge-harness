@@ -61,25 +61,6 @@ def index(events):
     return " <!-- facts:" + ",".join(sorted(keys)) + " -->" if keys else ""
 
 
-def group(rows, sid, state):
-    tags = {}
-    for name, (_, row) in rows.items():
-        m = MARK.search(row[7])
-        if m:
-            tags[name] = set(m[1].split(",")) | {name}
-    own = index(state["events"])
-    if not own:
-        return set()
-    connected = set(MARK.search(own)[1].split(",")) | {sid}
-    while True:
-        before = len(connected)
-        for values in tags.values():
-            if connected & values:
-                connected.update(values)
-        if len(connected) == before:
-            return connected.intersection(tags) | {sid}
-
-
 def case(event):
     return event["entry"], event["input"]
 
@@ -125,14 +106,10 @@ def scope_id(record, events):
 
 
 def collect(project, rows, sid, rec, state):
-    from . import lifecycle
     nodes = {}
-    for name in sorted(group(rows, sid, state)):
+    # 只投影本项声明。跨任务引用由执行者核对，不加载其他任务。
+    for name in (sid,):
         record, saved = rec, state
-        if name != sid:
-            row = rows[name][1]
-            dest, record = lifecycle.record_for(project, name, row)
-            saved, _ = lifecycle.verify_pages(dest, record, row)
         revision = scope_id(record, saved["events"])
         for event in saved["events"]:
             if event["kind"] != "record":
@@ -183,6 +160,9 @@ def describe(nodes):
             issues.append("核对当前有效范围与原项")
         if used:
             for parent, stamp in used.items():
+                if parent.split("/")[0] != key.split("/")[0]:
+                    # 只传递本项明示的来源指针，不判其他任务的时效、依赖或影响。
+                    continue
                 upstream = visit(parent, path | {key})
                 related.update({x["event"]: x for x in upstream["changes"]})
                 if upstream["status"] == "unknown":
@@ -229,14 +209,13 @@ def describe(nodes):
         if related and (not required <= confirmed or not set(failures) <= proof or
                         last["outcome"] != "passed" or last != node["latest"]):
             waiting.append("逐轮留错并按原入口、原输入和新证复验")
-        if any(set(e[KEY].get("respond", [])) - set(related) for e in events):
-            issues.append("更正原件待核")
         status = "unknown" if issues else "recheck" if waiting else "verified" if related else "bound"
         row = dict(item=key, owner=node["owner"], status=status, archived=node["archived"],
                    action=("查原件、来源版本和依赖" if issues else "原号同例复验" if waiting else "保留依据"),
                    basis=f["basis"], scope=node["scope"], head=node["head"],
                    source=f["source"], field=f.get("field"), version=f.get("version"), uses=used,
                    changes=list(related.values()), failures=list(failures), evidence=last["sha256"],
+                   executor_references={k:v for k,v in used.items() if k.split("/")[0]!=key.split("/")[0]},
                    result=pin(last), reason="，".join(issues + waiting), retests=sorted(proof))
         results[key] = row
         return row
@@ -252,7 +231,7 @@ def review(project, rows, sid, rec, state):
     items = describe(collect(project, rows, sid, rec, state))
     waiting = [key for key, row in items.items() if key.startswith(sid + "/")
                and row["status"] in ("unknown", "recheck")]
-    return dict(items=items, waiting=waiting, coverage="仅列已显式绑定的事实及依赖，未登记关系需另核")
+    return dict(items=items, waiting=waiting, coverage="只核本项事实，其他任务引用由执行 Agent 处理")
 
 
 def present(result, review):
@@ -260,15 +239,5 @@ def present(result, review):
     if not review:
         return result
     result["fact_review"] = review
-    if review["waiting"]:
-        note = "事实更正或依赖待核，原页只供追溯。按原号核对 " + "、".join(review["waiting"])
-        result["next"] = note
-        if "intent_check" in result:
-            result["intent_check"] = note
-        for obj in (result, result.get("assessment", {})):
-            for key in ("boundary", "current_scope"):
-                b = obj.get(key)
-                if b:
-                    obj[key] = dict(b, can_finish=False, next=note,
-                                    blockers=b.get("blockers", []) + ["fact_recheck_required"])
+    result["fact_review"]["advisory"] = True
     return result

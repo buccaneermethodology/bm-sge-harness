@@ -1,6 +1,8 @@
 """Single human-readable session table. Evidence and review live in each linked batch."""
 
 import html
+import tempfile
+from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import time
@@ -34,13 +36,21 @@ def validate(root, skills, source):
         "README.md",
     ]:
         safe(root, "Dashboard/" + name)
-    script(
-        root,
-        skills[BOARD] / "scripts/validate_dashboard.py",
-        "Dashboard",
-        "--contract",
-        str(source / "Dashboard/dashboard_governance_contract.json"),
-    )
+    validator = skills[BOARD] / "scripts/validate_dashboard.py"
+    contract = safe(source,"Dashboard/dashboard_governance_contract.json")
+    data = load(contract)
+    lifecycle = data.get("lifecycle_status", {})
+    # 既有项目升级保留原看板。只在校验时扩展旧标准的四种状态，
+    # 保留业务列、禁用项和其他自定义约束，不写回项目契约。
+    if (data.get("schema_version") == "dashboard_governance_contract_v2" and
+            lifecycle.get("allowed") == ["todo","doing","done","cancelled"]):
+        lifecycle["allowed"].extend(["paused","closed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            view = Path(tmp)/"contract.json"
+            view.write_bytes(encoded(data))
+            script(root,validator,"Dashboard","--contract",str(view))
+    else:
+        script(root,validator,"Dashboard","--contract",str(contract))
 
 
 def read(root, skills, source, *, defer_validation=False):
@@ -80,7 +90,7 @@ def table(lines, width, prefix):
         require(not ended and len(row) == width and all(row)
                 and re.fullmatch(prefix + r"-[0-9]{3,}", row[0])
                 and row[0] == "%s-%03d" % (prefix, int(row[0].split("-")[1]))
-                and int(row[0].split("-")[1]) > last and row[3] in {"todo","doing","done","cancelled"},
+                and int(row[0].split("-")[1]) > last and row[3] in ({"todo","doing","done","cancelled","paused","closed"} if prefix=="S" else {"todo","doing","done","cancelled"}),
                 f"invalid_registry: {prefix} 第{i+1}行，检查唯一主表、编号、列与状态")
         last = int(row[0].split("-")[1])
         yield i, row
@@ -145,11 +155,13 @@ def manual(dest, row):
     original = row
     cancel = safe(dest, "cancel.json")
     if cancel.exists():
+        from . import task_status
         info = load(cancel)
         original = info["row"]
-        require(original[3] == "todo" and row == original[:3]+["cancelled",original[4],original[5],
-                "保留原号",cell(info["reason"])] and info["source"] and info["time"],
-                "cancel_drift: "+sid)
+        restored = row == original and task_status.changed(dest.parents[2], row)
+        cancelled = original[:3]+["cancelled",original[4],original[5],"保留原号",cell(info["reason"])]
+        require(original[3] == "todo" and (restored or row == cancelled)
+                and info["source"] and info["time"], "cancel_drift: "+sid)
     plan = validate_plan(dest, original)
     if cancel.exists():
         require(info["original"] == plan["original"], "cancel_original_drift")
@@ -169,7 +181,7 @@ def reserve(root, skills, source, lines, rows, tracks, args):
     require(filled(args.goal, *args.accept, args.source, args.deliverable, args.boundary,
                    args.depends, args.first), "incomplete_registration")
     for sid, (_, row) in rows.items():
-        if row[3] in {"todo","doing"} and row[2] == cell(args.goal)[:100]:
+        if row[3] in {"todo","doing","paused"} and row[2] == cell(args.goal)[:100]:
             raise ValueError("already_registered: resume --id "+sid)
     sid = "S-%03d" % (max((int(i[2:]) for i in rows),default=0)+1)
     dest = batch(root,sid)
@@ -277,7 +289,9 @@ def manage(root, skills, source, args):
     require(args.id in rows and args.source.strip() and args.reason.strip(),"cancel_reason_required")
     i,row = rows[args.id]
     dest = batch(root,args.id)
-    require(row[3]=="todo","only_cancel_todo")
+    from . import task_status
+    if args.command == "status" or row[3] != "todo" or task_status.changed(root,row):
+        return task_status.decide(root,skills,source,lines,i,row,args)
     info = manual(dest,row)
     write(safe(dest,"cancel.json"),encoded(dict(row=row,reason=args.reason,source=args.source,
                                                 original=info["original"],time=now())))

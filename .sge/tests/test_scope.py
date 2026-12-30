@@ -1,4 +1,4 @@
-"""受信宿主和接收者分离的真实命令行回放。示例角色、原件和回执仅用于临时仓库。"""
+"""本地原件和观察的命令行回放。示例角色和材料仅用于临时仓库。"""
 import copy
 import json
 import shutil
@@ -10,7 +10,7 @@ import test_lifecycle as fixture
 
 sys.path.insert(0,str(fixture.ROOT/".sge"))
 from tools.common import digest, encoded, load
-from tools.verification import pin, tree_id
+from tools.verification import pin
 
 ID = ("--id","S-001")
 TIME = "2025-01-01T00:00:00Z"
@@ -61,17 +61,23 @@ class Scope(unittest.TestCase):
                       sources=[g,a],mode=mode,mode_basis="prompt",limits=["禁止外发"],
                       segments=[segment("prompt",g,[]),segment("body",a,list(ids))],
                       requirements=[assertion(i) for i in ids],owner="复验方")
-        self.ledger=dict(scope=self.doc,request=pin(["S-001",self.goal,[self.criteria],"首次任务要求"]),
-                         receipt="测试原意回执",status="verified",attestations={})
         self.save()
 
     def save(self):
-        file=self.folder/"authority.json"
-        file.write_bytes(encoded(dict(version=2,tree=tree_id(self.root),tasks={"S-001":self.ledger})))
-        self.env["SGE_SCOPE_LEDGER"]=str(file)
+        if not (self.batch/"start.json").is_file():
+            return
+        for src in self.doc["sources"]:
+            path=self.folder/src["ref"]
+            if path.is_file():
+                shutil.copyfile(path,self.batch/src["ref"])
+        (self.batch/"scope.json").write_bytes(encoded(self.doc))
 
     def begin(self):
-        self.cli(*self.args)
+        if not (self.batch/"start.json").is_file():
+            self.cli(*self.args)
+        if hasattr(self,"doc"):
+            self.save()
+            self.cli("trace",*ID,"--sync")
         self.src.write_text("print('updated')")
         self.ev.write_text("两项回放均已运行，逐项结论见日志")
         self.b=self.capture()["boundary"]
@@ -85,14 +91,9 @@ class Scope(unittest.TestCase):
         data.update(overrides)
         return data
 
-    def trace(self,*rows,kind="observations",trust=True,fail=None):
+    def trace(self,*rows,kind="observations",fail=None):
         path=self.folder/"facts.json"
         path.write_bytes(encoded({kind:rows}))
-        if trust:
-            for r in rows:
-                self.ledger["attestations"][pin(r)]=dict(actor=r.get("who",r.get("actor_id")),
-                    role=r["role"],receipt="测试方核过原始定位",status="verified")
-            self.save()
         data=self.cli("trace",*ID,"--file",path,fail=fail)
         if not fail:
             self.b=data["boundary"]
@@ -268,26 +269,28 @@ class Scope(unittest.TestCase):
                           else original.replace(b"local_only",b"full"))
             self.cli("check",fail="blocked")
             p.write_bytes(original)
-        self.ledger["status"]="revoked"
+        self.doc["status"]="revoked"
         self.save()
-        self.cli("check",fail="current_scope_invalid")
+        self.cli("check",fail="completion_or_evidence_drift")
 
     def test_T06_T09_mapping_and_version(self):
         self.prepare()
         self.doc["segments"][1]["assertion_ids"].remove("reject")
         self.save()
-        self.cli(*self.args,fail="segment_unmapped")
+        self.cli(*self.args)
+        self.save()
+        self.cli("trace",*ID,"--sync",fail="segment_unmapped")
         self.prepare()
         self.doc["requirements"][0]["depends_on"]=["confirm"]
         self.save()
-        self.cli(*self.args,fail="scope_dependency")
+        self.cli("trace",*ID,"--sync",fail="scope_dependency")
         self.prepare()
         self.doc["segments"].append(dict(segment("page",self.doc["sources"][1],[]),disposition="unresolved"))
         self.save()
         self.begin()
         self.trace(self.observation("confirm"),self.observation("reject"))
         self.assertEqual(self.blocked()["blockers"],["page"])
-        self.spec.write_text("同名替换原文")
+        (self.batch/self.spec.name).write_text("同名替换原文")
         self.assertIn("source_changed:file",self.blocked()["blockers"])
 
     def test_T07_wrong_method_and_identity(self):
@@ -295,12 +298,12 @@ class Scope(unittest.TestCase):
         self.begin()
         self.trace(self.observation("confirm",method="mock"),self.observation("reject",role="替身"))
         self.assertEqual(self.blocked()["local_passed"],0)
-        self.trace(self.observation("reject",id="self"),trust=False)
+        self.trace(self.observation("reject",id="self"))
         self.blocked()
         other=self.folder/"peer"
         shutil.copytree(self.root,other)
         self.root=other
-        self.cli("finish",*ID,fail="scope_wrong_tree")
+        self.assertIn("projection_changed",self.blocked()["blockers"])
 
     def test_failure_after_commit_and_evidence_mode(self):
         self.prepare()
@@ -321,31 +324,15 @@ class Scope(unittest.TestCase):
         log.chmod(0o755)
         self.cli("resume",*ID,fail="trace_evidence_drift: mode")
         log.chmod(0o644)
-        self.env.pop("SGE_SCOPE_LEDGER")
+        self.assertNotIn("SGE_SCOPE_LEDGER",self.env)
         self.cli("start","--goal","Other task",*self.scope[2:])
         (self.root/"other.py").write_text("tested")
         (self.batch.parent/"Goal-S-002/test.log").write_text("other result")
         self.capture("S-002")
         finish = ("finish","--id","S-002")
-        self.cli(*finish,fail="unresolved_scope_failures")
-        from tools import changes, verification
-        anchor = changes.head(self.root)
-        host = dict(version=1,repo="example",tree=tree_id(self.root),generation="one",anchor=anchor)
-        local = "other.py"
-        proof = dict(actor="peer",origin="test",independent=True,participants=["developer","author"],
-                     epoch=verification.epoch(self.root,host),task="S-002",other="S-001",
-                     complete=True,shared_base_verified=True,local=[local],remote=["app.py"],
-                     candidate=pin({local:changes.identity(self.root,local)}),evidence="paths",
-                     local_dependencies=["other"],remote_dependencies=["app"],
-                     failed_candidates={},other_head=self.b["head"])
-        path = self.folder/"proof.json"
-        self.env["SGE_COMPAT_LEDGER"] = str(path)
-        host["isolation"] = {"S-002":{"S-001":proof}}
-        path.write_bytes(encoded(host))
-        self.cli(*finish,fail="unresolved_scope_failures")
-        proof["failed_candidates"][self.b["candidate_sha"]]={"app.py":changes.identity(self.root,"app.py")}
-        path.write_bytes(encoded(host))
-        self.assertEqual(self.cli(*finish)["global_status"],"blocked")
+        # 无关任务可以收尾。即使指定了无效的旧台账也不得据此改变全局结论。
+        self.env["SGE_COMPAT_LEDGER"]=str(self.folder/"missing.json")
+        self.assertFalse(self.cli(*finish)["global_verified"])
         self.assertFalse(self.cli("check",fail="unresolved_scope_failures")["global_verified"])
 
     def test_T08_failure_retest_and_review(self):
@@ -366,7 +353,12 @@ class Scope(unittest.TestCase):
                at=TIME,resolves=None)
         self.trace(r,kind="reviews")
         self.assertEqual(self.blocked()["independent"],"pending")
-        r.update(id="peer",who="reader")
+        r.update(id="copy",who="reader")
+        self.trace(r,kind="reviews")
+        self.assertEqual(self.blocked()["independent"],"pending")
+        review=self.batch/"review.log"
+        review.write_text("独验者已核对修复和原输入")
+        r.update(id="peer",evidence_ref=review.name,evidence_sha=digest(review.read_bytes()))
         self.trace(r,kind="reviews")
         self.assertTrue(self.b["can_finish"])
         self.trace(dict(r,id="revoke",verdict="revoked",resolves="peer"),kind="reviews")
@@ -434,10 +426,10 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
         self.assertIn(b"interrupted",r.stdout)
         self.cli("resume",*ID,fail="scope_recovery_required")
         tx=load(self.root/"Dashboard/.scope-transaction/intent.json")
-        self.ledger["receipt"]="批准已变"
+        self.doc["status"]="revoked"
         self.save()
         self.cli("recover-scope","--transaction",pin(tx),fail="scope_recovery_changed")
-        self.ledger["receipt"]="测试原意回执"
+        del self.doc["status"]
         self.save()
         self.cli("recover-scope","--transaction",pin(tx))
         self.assertEqual(before,self.table.read_bytes())
@@ -465,13 +457,13 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
         self.begin()
         self.trace(self.observation("confirm"),self.observation("reject"))
         for issue in ("conflict","revoked"):
-            self.ledger["status"]=issue
+            self.doc["status"]=issue
             self.save()
             self.blocked()
-        self.ledger.update(status="verified",valid_until=TIME)
+        self.doc.update(status="verified",valid_until=TIME)
         self.save()
         self.assertIn("original_expired",self.blocked()["blockers"])
-        del self.env["SGE_SCOPE_LEDGER"]
+        (self.batch/"scope.json").unlink()
         self.blocked()
 
     def test_T06_updated_source_needs_explicit_carry(self):
@@ -534,7 +526,7 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
         self.assertIn("按原号复查",self.cli("resume",*ID)["next"])
 
     def test_change_after_split_and_late_intake(self):
-        # 提供者仅为临时测试角色。先走缺件路径，随后由仓外测试索引提供原版和变更版。
+        # 提供者仅为临时测试角色。先走缺件路径，随后由本地测试索引提供原版和变更版。
         self.begin()
         start = (self.batch / "start.json").read_bytes()
         choice = self.batch / "decision.md"
@@ -542,8 +534,8 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
         change = ["amend", *ID, "--replaces", "R1", "--source", "变更请求",
                   "--because", "更换确认方式", "--accept", "另行确认", "--counterexample", "不可漏核"]
         self.cli(*change, fail="原委托尚未同步")
-        self.cli(*change, "--decision", choice.name, fail="受信宿主")
-        self.cli("trace", *ID, "--sync", fail="SGE_SCOPE_LEDGER")
+        self.cli(*change, "--decision", choice.name, fail="执行者")
+        self.cli("trace", *ID, "--sync", fail="scope.json")
         self.assertEqual(self.cli("resume", *ID)["boundary"]["head"], self.b["head"])
 
         self.prepare()
@@ -567,18 +559,19 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
         self.doc.update(previous=previous, revision=2, decision=dict(
             id="D", source_id="change", action="replace", affected_ids=["confirm", "copy"],
             from_revision=1, reason="步骤改变", loss="原确认作废", authority_ref="测试回执", effective_at=TIME))
-        for field, bad, reason in [("request", "wrong", "scope_request_mismatch"),
-                                   ("status", "revoked", "撤回"), ("receipt", "", "缺回执")]:
-            value = self.ledger[field]
-            self.ledger[field] = bad
+        for field, bad, reason in [("task_id", "S-999", "scope_request_mismatch"),
+                                   ("status", "revoked", "撤回"), ("valid_until", TIME, "过期")]:
+            original_doc=copy.deepcopy(self.doc)
+            self.doc[field]=bad
             self.save()
             self.cli("trace", *ID, "--sync", fail=reason)
-            self.ledger[field] = value
+            self.doc=original_doc
         self.doc["previous"] = "0"*64
         self.save()
         self.cli("trace", *ID, "--sync", fail="scope_revision_conflict")
         self.doc["previous"] = previous
         self.save()
+        path = self.batch/path.name
         original = path.read_bytes()
         path.write_text("未经核对的另一个版本")
         self.cli("trace", *ID, "--sync", fail="source_changed")
@@ -658,12 +651,12 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
         self.assertEqual(compared["status"], "compared_only")
         self.assertFalse(compared["applied"] or compared["may_publish"])
         self.assertEqual(compared["head"], first["head"])
-        self.ledger["status"] = "revoked"
+        self.doc["status"] = "revoked"
         self.save()
         self.cli(*base, *replace, fail="scope_decision_required")
         self.cli("trace", *ID, "--sync", fail="撤回")
         self.assertEqual(self.table.read_bytes(), before)
-        self.ledger["status"] = "verified"
+        self.doc["status"] = "verified"
         self.save()
         second = self.cli("trace", *ID, "--sync")["boundary"]
         self.assertEqual(second["results"]["total"]["expected"], "统计周总数")
@@ -697,7 +690,8 @@ runpy.run_path('.sge/sge.py',run_name='__main__')"""
     def test_verified_deferral_request(self):
         self.prepare(("total",))
         self.cli(*self.args)
-        first = self.cli("resume", *ID)["boundary"]
+        self.save()
+        first = self.cli("trace", *ID, "--sync")["boundary"]
         path = self.folder / "delay.txt"
         path.write_text("隔离试验决定，等下月资料到达再核对")
         local = self.batch / path.name

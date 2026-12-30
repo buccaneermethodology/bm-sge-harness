@@ -1,4 +1,4 @@
-"""按当前对象分别判断定稿、实施和验收。这里只核证据结构，角色来源由受信宿主核实。"""
+"""按当前对象分别判断定稿、实施和验收。这里只核证据结构，角色及来源由执行者核对，工具不认证身份。"""
 
 PHASES = ("semantic", "admission", "acceptance")
 RISK = ("standard", "permission", "identity", "money", "state", "promotion")

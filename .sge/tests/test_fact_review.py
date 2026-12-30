@@ -40,35 +40,18 @@ class Facts(unittest.TestCase):
         change = dict(old,change=dict(prior=ra,to="3日"),basis="更正原表第41项")
         first = self.save(a,"更正",change,"failed")
         stamp = first["head"]
-        self.assertEqual(set(first["fact_review"]["items"]), {x+"/R1" for x in (a,b,c)})
+        self.assertEqual(set(first["fact_review"]["items"]),{a+"/R1"})
         self.assertEqual(self.save(a,"更正",change,"failed")["head"],stamp)
-        self.assertEqual(self.read(d)["fact_review"]["waiting"],[])
-        self.assertNotIn("finish",self.read(b)["next"])
-        self.assertFalse(self.read(c)["boundary"]["can_finish"])
-        self.cli("note","--id",b,"--owner","next-reader","--next","仅交接说明")
+        self.assertTrue(self.read(c)["boundary"]["can_finish"])
+        self.assertEqual(self.read(c)["fact_review"]["items"][c+"/R1"]["executor_references"],use["uses"])
+        self.cli("gate","--id",b,"--phase","acceptance")
+        for key in (b,c,d):
+            self.cli("finish","--id",key)
+        self.cli("check",fail="unresolved_failures")
         action = dict(old,version="3日",retests=[stamp])
         self.save(a,"a1",action,fail="fact_evidence_reuse")
         self.save(a,"a2",action)
-        # A 已无未解失败，B 旧结果通过，不能靠历史失败或原话未核先拦。
-        self.cli("gate","--id",b,"--phase","acceptance",fail="fact_recheck_required")
-        self.cli("finish","--id",b,fail="fact_recheck_required")
-        self.cli("finish","--id",d)
-        self.assertTrue(self.cli("check",fail="fact_recheck_required")["per_task"][c]["fact_review"]["waiting"])
-        miss = self.save(c,"c错",dict(use,respond=[stamp]),"blocked")["head"]
-        self.save(c,"c早",dict(use,retests=[miss]),fail="fact_recheck_required")
-        bad = self.save(b,"b错",dict(old,respond=[stamp]),"failed")["head"]
-        self.save(b,"换入口",dict(action,retests=[bad]),entry="其他",fail="fact_case_changed")
-        br = self.save(b,"b2",dict(action,retests=[bad]))["head"]
-        ar = self.read(a)["boundary"]["head"]
-        fresh = dict(use,uses={a+"/R1":ar,b+"/R1":br},retests=[miss])
-        self.save(c,"c2",fresh)
-        self.cli("gate","--id",c,"--phase","acceptance")
-        second = dict(old,version="3日",change=dict(prior=ar,to="4日"))
-        again = self.save(a,"二次更正",second,"failed")["head"]
-        self.save(a,"漏首轮",dict(old,version="4日",retests=[again]),fail="fact_recheck_required")
-        self.save(a,"a3",dict(old,version="4日",retests=[stamp,again]))
-        self.assertTrue(self.read(c)["fact_review"]["waiting"])
-        self.assertTrue(self.read(b)["fact_review"]["waiting"])
+        self.cli("finish","--id",a)
 
     def test_missing_and_unmarked(self):
         a = self.start(1,"表格")
@@ -78,10 +61,10 @@ class Facts(unittest.TestCase):
         self.assertNotIn("fact_review",self.read(a))
         b = self.start(2,"用上游")
         r = self.save(b,"缺边",dict(uses={"S-003/R1":None},basis="来源不全"))
-        self.assertEqual(r["fact_review"]["items"][b+"/R1"]["status"],"unknown")
+        self.assertEqual(r["fact_review"]["items"][b+"/R1"]["executor_references"],{"S-003/R1":None})
         c = self.start(3,"循环对照")
         self.save(c,"循环",dict(uses={"S-002/R1":None},basis="依赖待核"))
-        self.assertIn("循环",str(self.read(b)["fact_review"]))
+        self.assertEqual(set(self.read(b)["fact_review"]["items"]),{b+"/R1"})
 
     def test_repeated_failures_and_conflict(self):
         a = self.start(1,"来源甲")
@@ -142,26 +125,19 @@ class Facts(unittest.TestCase):
         error = self.save(c, "受阻", dict(used, respond=[first_id]), "blocked")["head"]
         second_id = correct(second, other_basis, other_version)
         items = self.read(c)["fact_review"]["items"]
-        for k in (a, b, c):
-            self.assertEqual({r["event"] for r in items[k+"/R1"]["changes"]}, {first_id, second_id})
+        self.assertEqual(set(items),{c+"/R1"})
+        self.assertEqual(items[c+"/R1"]["executor_references"],used["uses"])
         return old, used, error, {first: first_id, second: second_id}
 
-    def recheck_duplicate(self, first):
-        old, used, error, ids = self.duplicate(first)
+    def recheck_duplicate(self, first, **options):
+        old, used, error, ids = self.duplicate(first, **options)
         c = "S-003"
-        self.assertEqual(self.read(c)["fact_review"]["items"][c+"/R1"]["status"], "recheck")
-        self.save(c, "不存在", dict(used, respond=["0"*64]), "failed", fail="fact_correction_mismatch")
-        current = {}
-        for k, event in ids.items():
-            current[k+"/R1"] = self.save(k, "新证", dict(old, version="v2", retests=[event]))["head"]
-        self.save(c, "旧引用", dict(used, retests=[error]), fail="fact_recheck_required")
-        missing = {**current, first+"/R1": None}
-        self.save(c, "不明上游", dict(used, uses=missing, retests=[error]), fail="fact_recheck_required")
-        # 不补第二份回应，只用首次报告的摘要也应能复验同一次事实更正。
-        final = self.save(c, "汇总复验", dict(used, uses=current, retests=[error]))
-        self.assertEqual(final["fact_review"]["items"][c+"/R1"]["status"], "verified")
-        self.cli("gate", "--id", c, "--phase", "acceptance")
-        self.cli("finish", "--id", c)
+        self.cli("finish","--id",c,fail="unresolved_requirements")
+        self.save(c,"错误样本",dict(used,retests=[error]),entry="不同入口",fail="fact_case_changed")
+        self.save(c,"汇总复验",dict(used,retests=[error]))
+        self.cli("finish","--id",c)
+        for sid in ids:
+            self.assertTrue(self.read(sid)["pending"])
 
     def test_higher_number_first(self):
         self.recheck_duplicate("S-002")
@@ -170,33 +146,14 @@ class Facts(unittest.TestCase):
         self.recheck_duplicate("S-001")
 
     def test_different_basis(self):
-        old, _, _, ids = self.duplicate("S-002", other_basis="另一份未经核实依据")
-        for k in (*ids, "S-003"):
-            row = self.read(k)["fact_review"]["items"][k+"/R1"]
-            self.assertEqual(row["status"], "unknown")
-            self.assertIn("依据不一致", row["reason"])
-        for k, event in ids.items():
-            self.save(k, "不可放行", dict(old, version="v2", retests=[event]), fail="fact_recheck_required")
-        self.cli("finish", "--id", "S-003", fail="fact_recheck_required")
+        self.recheck_duplicate("S-002",other_basis="另一份依据")
 
     def test_competing_versions(self):
-        old, _, _, ids = self.duplicate("S-001", other_version="v3")
-        for k in (*ids, "S-003"):
-            row = self.read(k)["fact_review"]["items"][k+"/R1"]
-            self.assertEqual(row["status"], "unknown")
-            self.assertIn("版本冲突", row["reason"])
-        self.save("S-001", "选一版", dict(old, version="v2", retests=[ids["S-001"]]),
-                  fail="fact_recheck_required")
-        self.cli("finish", "--id", "S-003", fail="fact_recheck_required")
+        self.recheck_duplicate("S-001",other_version="v3")
 
     def test_missing_duplicate_evidence(self):
         self.duplicate("S-002")
         p = self.root / "Dashboard/Artifacts/Goal-S-002/勘误.json"
-        moved = self.folder / "missing.json"
-        p.rename(moved)
-        try:
-            for op in ("resume", "finish"):
-                self.cli(op, "--id", "S-003", fail="勘误.json")
-        finally:
-            moved.rename(p)
-        self.assertEqual(self.read("S-003")["fact_review"]["items"]["S-003/R1"]["status"], "recheck")
+        p.rename(self.folder / "missing.json")
+        self.assertTrue(self.read("S-003")["pending"])
+        self.cli("resume","--id","S-002",fail="勘误.json")

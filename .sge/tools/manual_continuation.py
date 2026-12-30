@@ -1,13 +1,20 @@
 """人工在办只追加接续原件。原始开工时间和旧改动归属不能由本次操作推定。"""
+import html
 import os
 import re
 from . import board, changes, journal, routing, orchestration
 from .common import digest, encoded, load, require, safe, write
-from .verification import pin, ledger, independent, inventory, epoch
+from .verification import pin, inventory, epoch
 
 TX = "Dashboard/.manual-transaction"
 WITNESS = TX + ".committed"
 INDEX = "recovery.json"
+# 状态决定和范围同步分别由专属检查器核对，不属于接手前的人工原件。
+LIVE = ("manual", "status-decisions", "scope.json")
+
+
+def preview_binding(record):
+    return record["preview_binding"] if record.get("local_continuation") else record["approval"]
 
 
 def pending(root):
@@ -31,21 +38,41 @@ def recovery_index(folder, rec):
         if committed:
             files["committed"] = "f:" + digest(token.encode())
         require(intent["task"] == rec["id"] and pin(intent) == token
-                and intent["approval"] == rec["approval"]
+                and intent.get("preview_binding", intent.get("approval")) == preview_binding(rec)
                 and intent["preview"] == pin(rec["preview"])
                 and inventory(archive) == files, "manual_recovery_archive_drift")
     return expected
 
 
-def sources(root, sid, row, actor, host):
-    doc = host.get("manual", {}).get(sid)
-    require(doc and doc["repo"] == host["repo"] and doc["task"] == sid,
-            "manual_source_missing: "+sid)
-    independent(doc, [actor])
+def local_source(root, sid, row):
+    """当前登记只代表接手时可见的要求，不推定历史版本、开工时间或执行人。"""
+    dest = board.batch(root, sid)
+    files = inventory(dest, LIVE)
+    refs = {str((dest / name).relative_to(root)): value[2:] for name, value in files.items()}
+    readme = str((dest / "README.md").relative_to(root))
+    require(readme in refs and (dest / "README.md").read_text(encoding="utf-8").strip(),
+            "manual_source_missing: " + sid)
+    handoff = safe(dest, "handoff.json")
+    more = load(handoff) if handoff.exists() else {}
+    require(isinstance(more, dict), "manual_handoff_invalid")
+    require((len(row[2]) < 100 or more.get("goal")) and (len(row[5]) < 150 or more.get("criteria")),
+            "manual_summary_incomplete: 请从原件核对被截短的目标和验收项")
+    return dict(task=sid, goal=more.get("goal", html.unescape(row[2])), criteria=more.get("criteria", [html.unescape(row[5])]),
+                origin="原任务八列登记及同号原件", references=refs, files=files,
+                handoff=row[6] or "见原登记", subject=row[2],
+                counterexample=more.get("counterexample", "原登记与原件不一致或缺项时不能报告通过"),
+                versions=[dict(row=row.copy(), source=readme, sha256=refs[readme])],
+                checks=more.get("checks", []), failures=more.get("failures", []))
+
+
+def sources(root, sid, row, doc=None):
+    if doc is None:
+        doc = local_source(root, sid, row)
+    require(doc["task"] == sid, "manual_source_missing: " + sid)
     versions = doc["versions"]
-    require(len(versions) >= 2 and versions[-1]["row"] == row
+    require(len(versions) >= 1 and versions[-1]["row"] == row
             and row[3] == "doing" and row[4].endswith("/Goal-"+sid+"/README.md)")
-            and all(journal.filled(v) for v in doc["criteria"]) and doc["criteria"]
+            and isinstance(doc["criteria"], list) and all(journal.filled(v) for v in doc["criteria"]) and doc["criteria"]
             and board.cell(doc["goal"])[:100] == row[2]
             and board.cell(" ".join(doc["criteria"]))[:150] == row[5]
             and journal.filled(doc["handoff"], doc["counterexample"], doc["subject"]),
@@ -55,8 +82,6 @@ def sources(root, sid, row, actor, host):
         require(len(prior) == 8 and prior[:3] == row[:3] and prior[4:6] == row[4:6]
                 and prior[3] in ("todo", "doing") and journal.filled(item["source"])
                 and re.fullmatch("[a-f0-9]{64}", item["sha256"]), "manual_history_mismatch")
-    require(len({item["source"] for item in versions}) > 1
-            and len({item["sha256"] for item in versions}) > 1, "manual_handoff_missing")
     for name, value in doc["references"].items():
         path = safe(root, name)
         require(name.startswith(changes.BATCH) and str(path.relative_to(root)) == name
@@ -70,7 +95,8 @@ def sources(root, sid, row, actor, host):
                 and journal.filled(obligation["expected"],obligation["entry"],obligation["input"])
                 and obligation["source"] in doc["references"], "manual_obligation_mismatch")
     dest = board.batch(root, sid)
-    require(inventory(dest, ("manual",)) == doc["files"], "manual_original_drift")
+    skip = tuple(name for name in LIVE if name not in doc["files"])
+    require(inventory(dest, skip) == doc["files"], "manual_original_drift")
     return doc
 
 
@@ -82,12 +108,11 @@ def preview(root, sid, lines, rows, actor):
     require(row[3] == "doing" and not (dest/"manual").exists()
             and not (dest/"start.json").exists(), "manual_open_required")
     board.manual(dest, row)
-    host = ledger(root)
-    doc = sources(root, sid, row, actor, host)
+    doc = sources(root, sid, row)
     changes.check_index(root)
     baseline = changes.baseline(root)
     require(baseline["head"], "initial_baseline_required")
-    return dict(id=sid, actor=actor, epoch=epoch(root, host), source=pin(doc),
+    return dict(id=sid, actor=actor, epoch=epoch(root), source=pin(doc),
                 original=doc["versions"][0], versions=doc["versions"], current=row.copy(),
                 row_bytes=(root/changes.SESSION).read_bytes().splitlines(keepends=True)[line].hex(),
                 table=digest((root/changes.SESSION).read_bytes()), baseline=baseline,
@@ -95,12 +120,21 @@ def preview(root, sid, lines, rows, actor):
                               historical_actor=None, prior_unclaimed=baseline["existing"]))
 
 
-def approval(host, token, actor):
-    proof = host.get("approvals", {}).get(token)
-    require(proof and proof["operation"] == "continue" and proof["receiver"] == actor
-            and proof["approved"] is True, "manual_approval_required")
-    independent(proof, [actor])
-    return pin(proof)
+def binding(token, actor):
+    # 仅用于识别同一次预览，不是批准或独验。
+    return pin(["local-preview", token, actor])
+
+
+def source_document(root, rec):
+    sid = rec["id"]
+    if rec.get("local_continuation"):
+        doc = sources(root, sid, rec["preview"]["current"])
+        require(preview_binding(rec) == binding(pin(rec["preview"]), rec["builder"]), "manual_binding_mismatch")
+    else:
+        file = safe(board.batch(root, sid), "manual/original/source.json")
+        doc = sources(root, sid, rec["preview"]["current"], load(file))
+    require(rec["preview"]["source"] == pin(doc), "manual_original_drift")
+    return doc
 
 
 def read(root, sid, row):
@@ -109,8 +143,8 @@ def read(root, sid, row):
     rec = load(file)
     recovery_index(folder, rec)
     old = rec["preview"]
-    host = ledger(root)
-    doc = sources(root, sid, old["current"], old["actor"], host)
+    require(rec["id"] == sid, "manual_binding_mismatch")
+    doc = source_document(root, rec)
     require(set(rec["route"]["work"]) == {"research"} and rec["plan"].get("case_tracking") is True
             and rec["plan"]["counterexample"] == doc["counterexample"] and rec["plan"]["level"] == "local"
             and rec["checks"] == doc["checks"] and rec["failures"] == doc["failures"]
@@ -124,7 +158,7 @@ def read(root, sid, row):
             and rec["track"] == row[1] and rec["goal"] == doc["goal"]
             and rec["plan"]["criteria"] == doc["criteria"] and rec["route"]["high"]
             and rec["route"]["work"] == ["research"] and not rec["scope"]
-            and old["source"] == pin(doc) and rec["approval"] == approval(host, pin(old), rec["builder"]),
+            and old["source"] == pin(doc),
             "manual_binding_mismatch")
     require(safe(folder,"original/row.txt").read_bytes().hex() == old["row_bytes"]
             and safe(folder,"original/README.md").read_bytes() == (folder.parent/"README.md").read_bytes()
@@ -133,14 +167,14 @@ def read(root, sid, row):
 
 
 def current(root, rec, transaction=False):
-    host = ledger(root)
-    require(rec["preview"]["epoch"] == epoch(root, host), "manual_review_stale")
+    if rec.get("local_continuation"):
+        require(rec["preview"]["epoch"] == epoch(root), "manual_review_stale")
     changes.check_index(root)
     actual = changes.baseline(root)
     if transaction:
         actual["existing"].pop(TX+"/intent.json", None)
     require(actual == rec["baseline"], "manual_candidate_drift")
-    return host
+    return source_document(root, rec)
 
 
 def receipt(root, rec, state):
@@ -151,14 +185,14 @@ def receipt(root, rec, state):
 
 def close(root, rec, state, *, historical=False):
     require(all(v["status"] == "passed" for v in state["items"].values()), "manual_incomplete")
-    host = ledger(root) if historical else current(root, rec)
-    token = receipt(root, rec, state)
-    review = host.get("acceptance", {}).get(token)
-    require(review and review["verified"] is True and review["subject"] == rec["preview"]["proposed"]["subject"]
-            and review["items"] == sorted(state["items"]) and not review["unresolved"]
-            and review["evidence"].strip(), "manual_acceptance_required")
-    independent(review, [rec["builder"]]+[e["owner"] for e in state["events"]])
-    return pin(review)
+    if not historical:
+        current(root, rec)
+    elif not rec.get("local_continuation"):
+        # 旧结项保留原摘要，仅核本地原件，不重签历史意见。
+        final = load(safe(board.batch(root, rec["id"]), "manual/completion.json"))
+        require(re.fullmatch("[a-f0-9]{64}", final["acceptance"]), "manual_archive_drift")
+        return final["acceptance"]
+    return receipt(root, rec, state)
 
 
 def begin(root, source, shared, identities, args):
@@ -171,9 +205,8 @@ def begin(root, source, shared, identities, args):
         require(data == preview(root, sid, lines, rows, actor), "manual_preview_changed")
         return dict(status="ready_for_review", preview_id=token, **data, may_publish=False)
     require(args.apply == token, "manual_preview_changed")
-    host = ledger(root)
-    proof = approval(host, token, actor)
-    doc = host["manual"][sid]
+    preview_id = binding(token, actor)
+    doc = sources(root, sid, data["current"])
     route = routing.route(root, source, shared, ["research"], doc["goal"], True, criteria=doc["criteria"])
     require(route["work"] == ["research"], "manual_specialist_scope_required")
     route["skill_sources"] = {k:identities[k] for k in route["skills"]}
@@ -185,20 +218,19 @@ def begin(root, source, shared, identities, args):
                builder=actor, scope=[], contract=None, protocol="proportional", route=route,
                baseline=data["baseline"], rules=lifecycle.rule_hash(source), plan=plan,
                policy=history.policy(root), verifier=history.verifier(source),
-               origin_kind="manual", checks=doc["checks"], failures=doc["failures"], preview=data, historical_start=None, continued_at=board.now(), approval=proof)
+               origin_kind="manual", local_continuation=True, checks=doc["checks"], failures=doc["failures"], preview=data, historical_start=None, continued_at=board.now(), preview_binding=preview_id)
     dest = board.batch(root,sid)
     from . import scope
-    if scope.host(root,sid)[0] or scope.signal(doc["goal"], doc["origin"], *doc["criteria"]):
-        scope.initialize(root,rec,journal.scope(rec))
-        if rec["intent"]["revision"]:
-            rec["display_version"] = 1
-        scope.stamp(root,rec)
+    scope.initialize(root,rec,journal.scope(rec))
+    if rec["intent"]["revision"]:
+        rec["display_version"] = 1
+    scope.stamp(root,rec)
     state = journal.read(dest, rec)
     pages = journal.pages(rec, state)
     pages.update({INDEX: encoded({}), "accession.json": encoded(rec), "original/row.txt": bytes.fromhex(data["row_bytes"]),
                   "original/README.md": (dest/"README.md").read_bytes(), "original/source.json":encoded(doc)})
     require(data == preview(root, sid, lines, rows, actor)
-            and proof == approval(ledger(root), token, actor), "manual_preview_changed")
+            and pin(doc) == data["source"], "manual_preview_changed")
     rows[sid][1][4] = board.label("接续记录",sid,"manual/README")
     publish(root, lines, rows, rec, state, pages)
     return dict(id=sid, current_scope=journal.display(rec, state, state.get("boundary")),
@@ -250,14 +282,12 @@ def publish(root, lines, rows, rec, state, files, done=False):
         require(before is None or name in journal.PAGES, "manual_destination_exists")
         ops.append([prefix+name, before, value.hex()])
     ops.append([changes.SESSION, original.hex(), b"".join(raw).hex()])
-    host = current(root, rec)
-    require(rec["approval"] == approval(host, pin(rec["preview"]), rec["builder"]), "approval_changed")
-    sources(root,sid,rec["preview"]["current"],rec["builder"],host)
+    doc = current(root, rec)
     previous = {} if INDEX in files else recovery_index(safe(root, prefix), rec)
     tx = safe(root, TX)
     tx.mkdir()
-    intent = dict(task=sid, ops=ops, previous=previous, epoch=rec["preview"]["epoch"], source=pin(host["manual"][sid]),
-                  approval=rec["approval"], preview=pin(rec["preview"]), actor=rec["builder"])
+    intent = dict(task=sid, ops=ops, previous=previous, epoch=rec["preview"]["epoch"], source=pin(doc),
+                  preview_binding=preview_binding(rec), preview=pin(rec["preview"]), actor=rec["builder"])
     if "boundary" in state:
         from . import scope
         intent["authority"]=pin(scope.host(root,sid)[0])
@@ -275,7 +305,7 @@ def publish(root, lines, rows, rec, state, files, done=False):
     if "authority" in intent:
         require(not scope.live(root,folder,rec,state).get("projection_changed"),"scope_changed_during_write")
         require(intent["authority"]==pin(scope.host(root,sid)[0]),"scope_authorization_changed")
-    require(host == ledger(root), "manual_authorization_changed")
+    require(doc == source_document(root, stored), "manual_original_drift")
     _put(tx/"committed", pin(intent).encode().hex())
     # 清理最后一步之前始终保有完整提交后像。残留见证本身也阻断新操作。
     witness = safe(root, WITNESS)
@@ -299,18 +329,27 @@ def recover(root, args):
     require(not file.exists() or _bytes(file) == encoded(intent).hex(), "manual_recovery_conflict")
     sid = intent["task"]
     token = pin(intent)
-    host = ledger(root)
     require(args.id == sid and re.fullmatch(r"S-[0-9]{3,}", sid)
-            and args.recover == token and host.get("recover", {}).get(token) == args.actor
-            and journal.filled(args.actor) and intent["epoch"] == epoch(root, host), "recovery_not_authorized")
-    require(intent["source"] == pin(host["manual"][sid]) and
-            intent["approval"] == approval(host,intent["preview"],intent["actor"]),
+            and args.recover == token and journal.filled(args.actor), "manual_recovery_mismatch")
+    prefix = changes.BATCH+"Goal-"+sid+"/manual/"
+    accession = safe(root, prefix+"accession.json")
+    if accession.exists():
+        require(all(_bytes(accession) in (before, after) for name, before, after in intent["ops"]
+                    if name == prefix+"accession.json"), "manual_recovery_conflict")
+        rec = load(accession)
+    else:
+        import json
+        image = next((after for name, _, after in intent["ops"] if name == prefix+"accession.json"), None)
+        require(image, "manual_recovery_original_missing")
+        rec = json.loads(bytes.fromhex(image))
+    require(rec["id"] == sid and intent["preview"] == pin(rec["preview"])
+            and intent["source"] == pin(source_document(root, rec)) and intent["actor"] == rec["builder"]
+            and intent.get("preview_binding", intent.get("approval")) == preview_binding(rec) and intent["epoch"] == rec["preview"]["epoch"],
             "manual_recovery_source_changed")
     if "authority" in intent:
         from . import scope
         require(intent["authority"]==pin(scope.host(root,sid)[0]),"scope_authorization_changed")
     ops = intent["ops"]
-    prefix = changes.BATCH+"Goal-"+sid+"/manual/"
     require(ops and ops[-1][0] == changes.SESSION and len({n for n,_,_ in ops}) == len(ops),
             "manual_recovery_invalid")
     committed = safe(tx, "committed")

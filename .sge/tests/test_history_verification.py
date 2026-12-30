@@ -1,4 +1,4 @@
-"""隔离宿主对照，回执均为测试数据，不能用于实际项目。"""
+"""历史回放、区间检查与状态决定。模拟旧台账仅作为无效输入对照。"""
 import json
 import sys
 import unittest
@@ -42,7 +42,12 @@ class Historical(unittest.TestCase):
             self.make_manual()
         name=".sge/project.json"
         before=changes.identity(self.root,name)
+        if not getattr(self,"manual_case",False):
+            self.commit()
         self.config.write_bytes(encoded(dict(old,version="8.0.0")))
+        if not getattr(self,"manual_case",False):
+            self.commit()
+            self.base = changes.head(self.root)
         self.host=dict(version=1,repo="sample",tree=v.tree_id(self.root),anchor=self.base,generation="A",
                        history={"S-001":self.arc},current={})
         # 子进程的受信源码与临时项目是同一棵树。
@@ -62,13 +67,23 @@ class Historical(unittest.TestCase):
     def save(self):
         self.path.write_bytes(encoded(self.host))
 
-    def test_B1_B2_B6_upgrade_and_new_work(self):
-        self.assertTrue(self.cli("check")["global_verified"])
-        self.assertEqual(self.cli("resume",*ID)["verification"]["history"],"verified")
+    def recorded(self):
+        result = self.cli("check")
+        self.assertEqual(result["historical_not_reverified"],["S-001"])
+        self.assertFalse(result["global_verified"])
+        self.assertNotIn("S-001",result["verified_tasks"])
+        self.assertEqual(self.cli("resume",*ID)["verification"]["current"],"not_reverified")
+        return result
+
+    def second(self, name="second.py"):
         self.cli("start",*self.scope)
-        (self.root/"second.py").write_text("new")
-        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("第二项通过")
+        (self.root/name).write_text("new")
+        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("第二项独立验证")
         self.capture("S-002")
+
+    def test_B1_B2_B6_upgrade_and_new_work(self):
+        self.recorded()
+        self.second()
         self.cli("finish","--id","S-002")
         for layer in ("untracked","staged","committed","unstaged"):
             if layer=="staged":
@@ -77,16 +92,16 @@ class Historical(unittest.TestCase):
                 self.commit()
             if layer=="unstaged":
                 (self.root/"second.py").write_text("untested")
-                result=self.cli("check","--base",self.base,fail="candidate_drift")
+                result=self.cli("check","--base",self.base,fail="untracked_work")
             else:
                 result=self.cli("check","--base",self.base)
                 self.assertEqual(result["status"],"range_verified")
                 self.assertFalse(result["global_verified"])
                 self.assertEqual(result["ownership"]["second.py"],"S-002")
-                self.assertTrue(self.cli("check")["global_verified"])
+                self.assertEqual(self.recorded()["verified_tasks"],["S-002"])
             self.assertIn("second.py",result["layers"][layer])
         (self.root/"second.py").write_text("new")
-        self.assertTrue(self.cli("check","--ci","--base",self.base)["global_verified"])
+        self.assertFalse(self.cli("check","--ci","--base",self.base)["global_verified"])
 
     def test_B3_tamper(self):
         for path in (self.table,self.ev,self.ev.parent/"events/000001.json",self.ev.parent/"start.json",
@@ -95,180 +110,139 @@ class Historical(unittest.TestCase):
                 old=path.read_bytes()
                 changed = old.replace(b"| S-001 |",b"|  S-001 |") if path == self.table else old+b" "
                 path.write_bytes(changed)
-                self.cli("check",fail="blocked")
-                path.write_bytes(old)
+                try:
+                    self.cli("check",fail="blocked")
+                finally:
+                    path.write_bytes(old)
         self.src.chmod(0o755)
-        self.cli("check",fail="candidate_drift")
+        self.cli("check",fail="untracked_work")
         self.src.chmod(0o644)
         renamed=self.src.with_suffix(".bak")
         self.src.rename(renamed)
-        self.cli("check",fail="candidate_drift")
+        self.cli("check",fail="untracked_work")
         self.src.symlink_to(renamed)
-        self.cli("check",fail="candidate_drift")
+        self.cli("check",fail="blocked")
         self.src.unlink()
-        self.cli("check",fail="candidate_drift")
+        self.cli("check",fail="untracked_work")
         renamed.rename(self.src)
-        self.cli("check")
+        self.recorded()
 
     def test_B4_B5_receipts(self):
-        self.host["history"]={}
-        self.save()
-        self.cli("check",fail="missing_trusted_history")
-        self.host["history"]["S-001"]=self.arc
-        opinion=self.host["current"]["S-001"]
-        opinion["missing"]=["authorization","contract"]
-        for expected in ("authorization","contract"):
+        for key in ("history","current","install"):
+            self.host[key]={}
             self.save()
-            result=self.cli("check",fail="current_risk_unresolved")
-            self.assertEqual(result["per_task"]["S-001"]["history"],"verified")
-            opinion["missing"].remove(expected)
+            self.recorded()
+        self.host.update(tree="other",repo="different")
         self.save()
-        self.cli("check")
-        self.arc["repo"]="other"
-        self.save()
-        self.cli("check",fail="history_snapshot_mismatch")
-        self.arc["repo"]="sample"
-        self.host["install"]["before_version"]="9.0.0"
-        self.save()
-        self.cli("check",fail="unauthorized_downgrade")
-        self.host["tree"]="other"
-        self.save()
-        self.cli("check",fail="wrong_repository")
+        self.recorded()
+        self.path.write_bytes(b"malformed")
+        self.recorded()
+        self.path.unlink()
+        self.recorded()
 
     def test_B7_interrupted_and_stale(self):
         lock=self.root/".sge-adoption/lock"
         lock.mkdir(parents=True)
         self.cli("check",fail="installation_incomplete")
         lock.rmdir()
-        self.cli("check")
         self.host["generation"]="B"
         self.save()
-        self.cli("check",fail="unverified_installation")
-        self.host["generation"]="A"
-        self.save()
-        (self.root/".sge/project-rules.json").write_bytes((self.root/".sge/project-rules.json").read_bytes()+b" ")
-        self.cli("check",fail="installed_tool_mismatch")
+        self.recorded()
+        rules = self.root/".sge/project-rules.json"
+        raw=rules.read_bytes()
+        rules.write_bytes(raw+b" ")
+        self.cli("check",fail="untracked_work")
+        rules.write_bytes(raw)
+        self.recorded()
 
     def test_C1_independent_only(self):
         self.host["history"]={}
         self.save()
-        self.cli("start",*self.scope)
-        target=self.root/"other.py"
-        target.write_text("unrelated")
-        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("独立交付")
-        self.capture("S-002")
-        finish=("finish","--id","S-002")
-        self.cli(*finish,fail="related_history_unresolved")
-        proof=dict(**PEER,epoch=self.epoch,participants=["developer"],task="S-002",other="S-001",
-                   complete=True,shared_base_verified=True,local=["other.py"],remote=["app.py"],
-                   candidate=v.pin({"other.py":changes.identity(self.root,"other.py")}),
-                   local_dependencies=["shared"],remote_dependencies=["shared"])
-        self.host["isolation"]={"S-002":{"S-001":proof}}
-        self.save()
-        self.cli(*finish,fail="related_history_unresolved")
-        proof["remote_dependencies"]=["old"]
-        self.save()
-        answer=self.cli(*finish)
-        self.assertEqual(answer["global_status"],"blocked")
-        result=self.cli("check",fail="missing_trusted_history")
+        self.second("other.py")
+        self.ev.write_text("旧证已变")
+        answer=self.cli("finish","--id","S-002")
+        self.assertEqual(answer["global_status"],"not_checked")
+        self.assertEqual(answer["impact_owner"],"执行 Agent")
+        result=self.cli("check",fail="evidence")
         self.assertEqual(result["verified_tasks"],["S-002"])
         self.assertFalse(result["global_verified"])
+        self.ev.write_text("保留两行")
+        self.recorded()
 
     def test_B3_legal_successor(self):
-        self.cli("start",*self.scope)
+        self.second("app.py")
+        self.cli("finish","--id","S-002")
+        self.assertEqual(self.recorded()["ownership"]["app.py"],"S-002")
+        self.src.write_text("untested")
+        self.host["successors"]={"S-001":{"app.py":dict(**PEER,after=changes.identity(self.root,"app.py"))}}
+        self.save()
+        self.cli("check",fail="untracked_work")
         self.src.write_text("new")
-        second = self.ev.parents[1]/"Goal-S-002"
-        (second/"test.log").write_text("逐项复验新版")
-        self.capture("S-002")
-        finish=("finish","--id","S-002")
-        self.cli(*finish,fail="successor_authorization_required")
-        edge=dict(**PEER,owner="S-002",epoch=self.epoch,before=self.candidate["app.py"],
-                  after=changes.identity(self.root,"app.py"))
-        self.host["successors"]={"S-001":{"app.py":edge}}
-        self.save()
-        self.cli(*finish)
-        self.cli("check",fail="blocked")
-        edge["completion"]=v.pin(load(second/"completion.json"))
-        self.save()
-        self.assertEqual(self.cli("check")["ownership"]["app.py"],"S-002")
-        edge["before"]=edge["after"]
-        self.save()
-        self.cli("check",fail="candidate_drift")
+        self.assertEqual(self.recorded()["ownership"]["app.py"],"S-002")
 
     def test_B7_inflight_needs_new_review(self):
         self.cli("start",*self.scope)
         (self.root/"new.py").write_text("new")
         (self.ev.parents[1]/"Goal-S-002/test.log").write_text("验证未继承旧结论")
         self.config.write_bytes(encoded(dict(load(self.config),version="8.0.1")))
-        self.capture("S-002",fail="installed_tool_mismatch")
+        self.capture("S-002")
         self.host.pop("install")
         self.save()
-        self.capture("S-002",fail="current_review_required")
+        self.cli("check",fail="untracked_work")
+        self.assertFalse(self.cli("resume","--id","S-002")["global_verified"])
 
     def test_B6_range_cannot_be_ci(self):
+        self.ev.write_text("旧证在区间外发生改变")
         self.commit()
-        self.cli("start",*self.scope)
-        self.src.with_name("independent.py").write_text("new")
-        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("独立核验")
-        self.capture("S-002")
+        ref=changes.head(self.root)
+        self.second("independent.py")
         self.cli("finish","--id","S-002")
         self.commit()
-        self.host["history"]={}
-        self.save()
-        ref=self.run_cmd("git","rev-parse","HEAD^").decode().strip()
-        paths=changes.paths(self.root,ref)
-        proof=dict(**PEER,participants=["developer"],task="range",other="S-001",epoch=self.epoch,
-            complete=True,shared_base_verified=True,local=sorted(paths),remote=["app.py"],
-            candidate=v.pin({p:changes.identity(self.root,p) for p in paths}),
-            local_dependencies=["new"],remote_dependencies=["old"])
-        self.host["isolation"]={"range":{"S-001":proof}}
-        self.save()
-        result=self.cli("check","--base",ref)
-        self.assertEqual(result["status"],"range_verified")
-        self.assertEqual(result["global_status"],"blocked")
-        self.cli("check","--ci","--base",ref,fail="missing_trusted_history")
+        for opts in ((),("--ci",)):
+            report=self.cli("check","--base",ref,*opts)
+            self.assertEqual(report["status"],"range_verified")
+            self.assertFalse(report["global_verified"])
+            self.assertIn("S-001",report["global_blockers"])
         self.env["CI"]="true"
-        self.cli("check","--base",ref,fail="missing_trusted_history")
+        self.assertFalse(self.cli("check","--base",ref)["global_verified"])
+        self.cli("check","--base",self.base,fail="evidence")
 
     def test_B3_removed_uncommitted_history_is_still_required(self):
         import shutil
         self.table.write_text("\n".join(self.table.read_text().splitlines()[:-1])+"\n")
+        self.cli("check",fail="orphan")
         shutil.rmtree(self.ev.parent)
         self.src.unlink()
-        self.cli("check",fail="missing_historical_task")
-        self.cli("overview",fail="missing_historical_task")
+        self.cli("check",fail="removed_registration")
+        self.assertNotIn("S-001",self.cli("overview")["errors"])
 
     def test_B4_incomplete_installer_and_config(self):
-        install=self.host["install"]
-        name=".sge/project.json"
-        pair=install["changes"].pop(name)
-        self.save()
-        self.cli("check",fail="unrecorded_config_transition")
-        install["changes"][name]=pair
+        self.host["install"]["changes"].clear()
         self.arc["version"]="0.0.1"
-        self.host["current"]["S-001"]["archive"]=v.pin(self.arc)
         self.save()
-        self.cli("check",fail="historical_tool_mismatch")
+        self.recorded()
+        raw=self.config.read_bytes()
+        self.config.write_bytes(encoded(dict(load(self.config),version="9.0.0")))
+        self.cli("check",fail="untracked_work")
+        self.config.write_bytes(raw)
+        self.recorded()
 
     def test_B5_individual_risks(self):
         opinion=self.host["current"]["S-001"]
         for key in ("permissions","risk","acceptance","contracts","dependencies"):
             with self.subTest(key=key):
-                original=opinion[key]
                 opinion[key]=""
                 self.save()
-                self.cli("check",fail="current_risk_unresolved")
-                self.cli("resume",*ID,fail="current_risk_unresolved")
-                opinion[key]=original
-        self.save()
-        self.cli("check")
+                self.assertFalse(self.recorded()["may_publish"])
+        self.assertFalse(self.cli("resume",*ID)["may_publish"])
 
     def test_B6_partial_stage_recreated_and_nonancestor(self):
+        self.src.write_text("staged")
         self.run_cmd("git","add","app.py")
         self.src.write_text("OLD")
         self.cli("check",fail="index_worktree_mismatch")
         self.src.write_text("old")
-        self.commit()
+        self.run_cmd("git","restore","--staged","app.py")
         self.run_cmd("git","rm","app.py")
         self.src.write_text("old")
         self.cli("check",fail="index_worktree_mismatch")
@@ -282,33 +256,28 @@ class Historical(unittest.TestCase):
 
     def test_B3_same_size_ignore_and_wrong_snapshot(self):
         self.src.write_text("OLD")
-        self.cli("check",fail="candidate_drift")
+        self.cli("check",fail="untracked_work")
         self.src.write_text("old")
         (self.root/".git/info/exclude").write_text("app.py\n")
-        self.cli("check",fail="candidate_drift")
+        self.src.write_text("OLD")
+        self.cli("check",fail="untracked_work")
+        self.src.write_text("old")
         (self.root/".git/info/exclude").write_text("")
-        self.cli("check")
         self.arc["snapshot"]["files"]["test.log"]="f:"+"0"*64
         self.save()
-        self.cli("check",fail="history_snapshot_mismatch")
+        self.recorded()
+        self.ev.write_text("伪造结果")
+        self.cli("check",fail="evidence")
 
     def test_B7_current_reassessment_is_operation_specific(self):
-        self.cli("start",*self.scope)
+        self.second()
+        self.host["reassessment"]={"fixture":dict(**PEER,task="S-002",operation="record",verified=True)}
+        self.save()
+        (self.root/"second.py").write_text("不同候选")
+        self.cli("finish","--id","S-002",fail="candidate")
         (self.root/"second.py").write_text("new")
-        (self.ev.parents[1]/"Goal-S-002/test.log").write_text("升级后再次验证")
-        self.config.write_bytes(encoded(dict(load(self.config),version="8.0.1")))
-        self.host.pop("install")
-        self.save()
-        denial=self.capture("S-002",fail="current_review_required")
-        token=denial["error"].split(": ")[-1]
-        self.host["reassessment"]={token:dict(**PEER,task="S-002",operation="record",
-                                               verified=True,missing=[])}
-        self.save()
-        self.capture("S-002")
-        self.cli("finish","--id","S-002",fail="current_review_required")
-        self.host["generation"]="next"
-        self.save()
-        self.capture("S-002",fail="current_review_required")
+        self.cli("finish","--id","S-002")
+        self.assertEqual(self.recorded()["verified_tasks"],["S-002"])
 
 
 class CurrentEvidence(unittest.TestCase):
@@ -333,7 +302,7 @@ class CurrentEvidence(unittest.TestCase):
         self.fail_case()
         self.run_cmd("git", "-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
                      "commit", "--allow-empty", "-qm", "neutral")
-        self.cli("check", "--ci", "--base", "HEAD^", fail="unresolved_failures")
+        self.assertIn("S-001", self.cli("check", "--ci", "--base", "HEAD^")["global_blockers"])
         report = self.cli("check", "--base", "HEAD^")
         self.assertEqual(report["status"], "range_verified")
         self.assertIn("S-001", report["global_blockers"])
@@ -346,7 +315,7 @@ class CurrentEvidence(unittest.TestCase):
         self.cli(*args, "--input", "2")
         self.cli("finish", *ID)
         self.commit()
-        self.assertTrue(self.cli("check", "--ci", "--base", "HEAD^")["global_verified"])
+        self.assertFalse(self.cli("check", "--ci", "--base", "HEAD^")["global_verified"])
 
     def test_B2_local_isolation_binds_unresolved_case(self):
         self.fail_case("blocked")
@@ -356,24 +325,9 @@ class CurrentEvidence(unittest.TestCase):
         (self.ev.parents[1]/"Goal-S-002/test.log").write_text("independent change verified")
         self.capture("S-002")
         finish = ("finish", "--id", "S-002")
-        self.cli(*finish, fail="unresolved_failures")
-        host = dict(version=1, repo="example", tree=v.tree_id(self.root), generation="A",
-                    anchor=changes.head(self.root))
-        tool = v.policy(self.root)
-        epoch = v.pin(["example",host["tree"],host["anchor"],"A",tool,tool])
-        proof = dict(**PEER, epoch=epoch, participants=["developer"], task="S-002", other="S-001",
-                     complete=True, shared_base_verified=True, local=[name], remote=[],
-                     candidate=v.pin({name:changes.identity(self.root,name)}),
-                     local_dependencies=["separate"], remote_dependencies=["old"],
-                     failed_candidates={v.pin({}):{}}, other_head="wrong")
-        path = self.folder/"simulation.json"
-        self.env["SGE_COMPAT_LEDGER"] = str(path)
-        host["isolation"] = {"S-002":{"S-001":proof}}
-        path.write_bytes(encoded(host))
-        self.cli(*finish, fail="unresolved_failures")
-        proof["other_head"] = digest((self.ev.parent/"events/000001.json").read_bytes())
-        path.write_bytes(encoded(host))
-        self.assertEqual(self.cli(*finish)["global_status"], "blocked")
+        result=self.cli(*finish)
+        self.assertFalse(result["global_verified"])
+        self.assertEqual(result["global_status"],"not_checked")
         report = self.cli("check", fail="unresolved_failures")
         self.assertIn("S-002", report["verified_tasks"])
         self.assertFalse(report["global_verified"])
@@ -408,8 +362,8 @@ class CurrentEvidence(unittest.TestCase):
         raw = tool.read_bytes()
         tool.write_bytes(raw+b"\n")
         self.commit()
-        self.cli("check", fail="missing_trusted_history")
-        self.cli("resume", *ID, fail="missing_trusted_history")
+        self.assertEqual(self.cli("check")["historical_not_reverified"],["S-001"])
+        self.assertEqual(self.cli("resume",*ID)["verification"]["current"],"not_reverified")
         tool.write_bytes(raw)
         self.commit()
         self.cli("check")
@@ -433,23 +387,62 @@ class CurrentEvidence(unittest.TestCase):
                 "--project", str(installed), "check", "--ci", "--base", "HEAD^"]
         report = subprocess.run(args, env=self.env, capture_output=True)
         self.assertEqual(report.returncode, 0, report.stdout)
-        self.assertTrue(json.loads(report.stdout)["global_verified"])
+        self.assertFalse(json.loads(report.stdout)["global_verified"])
+        self.assertEqual(json.loads(report.stdout)["status"],"range_verified")
+
+    def test_S007_failure_does_not_close_or_block_S051(self):
+        # 两行人工待办只用来保留原示例编号，不挪用任何业务文件。
+        table=self.root/changes.SESSION
+        def plan(sid):
+            d=self.root/changes.BATCH/("Goal-"+sid)
+            d.mkdir(parents=True)
+            (d/"README.md").write_text("待办保留")
+            with table.open("a") as f:
+                f.write(f"| {sid} | BI-001 | 待办{sid} | todo | [计划](Artifacts/Goal-{sid}/README.md) | 复核 | 核对 | 等待 |\n")
+        plan("S-006")
+        self.assertEqual(self.cli("start",*self.scope)["id"],"S-007")
+        original=self.ev.parents[1]/"Goal-S-007"
+        (original/"failed.log").write_text("旧任务缺失一行")
+        self.cli("record","--id","S-007","--item","R1","--outcome","failed",
+                 "--entry","old","--input","two","--observed","one","--evidence","failed.log")
+        frozen=v.inventory(original)
+        plan("S-050")
+        self.commit()
+        self.cli("check",fail="unresolved_failures")
+        self.assertEqual(self.cli("start","--goal","核对另一份清单",*self.scope[2:])["id"],"S-051")
+        self.src.write_text("items = [1, 2]")
+        (self.ev.parents[1]/"Goal-S-051/test.log").write_text("新任务两条记录")
+        self.capture("S-051")
+        result=self.cli("finish","--id","S-051")
+        self.assertEqual(result["status"],"done")
+        self.assertFalse(result["global_verified"])
+        self.assertEqual(v.inventory(original),frozen)
+        self.assertEqual(self.cli("resume","--id","S-007")["pending"]["R1"]["status"],"failed")
+        self.assertEqual(self.cli("check",fail="unresolved_failures")["verified_tasks"],["S-051"])
+        self.commit()
+        for args in [(),("--ci",)]:
+            report=self.cli("check","--base","HEAD^",*args)
+            self.assertEqual(report["status"],"range_verified")
+            self.assertIn("S-007",report["global_blockers"])
+            self.assertFalse(report["global_verified"])
+
 
 class LegacyDecision(unittest.TestCase):
     def test_direction(self):
-        for text in ('用户明确不同意此次例外', '待确认', '用户同意吗？', '用户同意后又撤回', ''):
-            self.assertFalse(history.agreed(text))
-        self.assertTrue(history.agreed('用户已口头同意本次草案例外'))
+        from tools import task_status
+        row=["S-001","BI-001","主题","doing","入口","条件","待核","证据"]
+        event=dict(original=row,state="closed",reason="用户同意结束，技术结果未验证")
+        changed=task_status.project_row(event)
+        self.assertEqual(changed[3],"closed")
+        self.assertIn("未新增技术验收",changed[7])
+        self.assertEqual(row[3],"doing")
 
     def test_dependencies(self):
-        doc = dict(goal="列出条目", intent={"original": "取自 S-018"})
-        events = [dict(kind="amend", accept="按 S-019 的行数计算"),
-                  dict(kind="trace", revision={"source":"S-020"}),
-                  dict(kind="note", next="提醒 S-021")]
-        text = history.dependency_text(doc, events)
-        for sid in ("S-018", "S-019", "S-020"):
-            self.assertIn(sid, text)
-        self.assertNotIn("S-021", text)
+        for reference in ("取自 S-018", "按 S-019 的行数计算","提醒 S-021"):
+            state=dict(items={"R1":{"status":"pending","expected":reference}},events=[])
+            self.assertEqual(history.unresolved(state),[])
+            state["items"]["R1"]["status"]="failed"
+            self.assertIn("R1",history.unresolved(state))
 
     def test_known_versions_only(self):
         record = dict(id="S-001", rules=next(iter(history.RELEASES)))

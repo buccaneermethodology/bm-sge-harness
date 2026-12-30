@@ -86,9 +86,12 @@ def parser():
     stage.add_argument("--member", required=True, action="append")
     stage.add_argument("--goal", required=True)
     stage.add_argument("--accept", required=True)
+    status = cmds.add_parser("status", help="按用户明确决定调整任务状态，保留技术结果")
+    status.add_argument("--state", required=True, choices=("todo","doing","paused","closed","cancelled","done"))
     cancel = cmds.add_parser("cancel")
     for key in ("id","reason","source"):
         cancel.add_argument("--"+key, required=True)
+        status.add_argument("--"+key, required=True)
     trace = cmds.add_parser("trace",help="逐项核验来源、变化、观察和独立证据")
     trace.add_argument("--id",required=True)
     trace.add_argument("--owner")
@@ -305,7 +308,7 @@ def main(args):
         require(not safe(project,"Dashboard/.session-lock").exists(), "registry_busy")
         table = safe(project,"Dashboard/Sessions.md")
         table_bytes = table.read_bytes()
-    if cmd in ("register","start","stage","cancel","continue","trace","record","observe","amend","note","finish","reclassify") and not getattr(args,"preview",False):
+    if cmd in ("register","start","stage","cancel","status","continue","trace","record","observe","amend","note","finish","reclassify") and not getattr(args,"preview",False):
         with board.locked(project):
             require(not tx.pending(project),"scope_recovery_required")
             require(not manual.pending(project), "manual_recovery_required")
@@ -317,9 +320,12 @@ def main(args):
     if reading:
         require(table.read_bytes() == table_bytes and not safe(project,"Dashboard/.session-lock").exists()
                 and not tx.pending(project) and not manual.pending(project), "registry_changed")
-    if cmd in ("budget","receive","audit","trace","register","cancel","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
+    if cmd in ("budget","receive","audit","trace","register","cancel","status","stage","route", "start", "resume", "gate", "continue", "finish", "record", "observe", "amend", "note",
                "overview", "handoff", "check", "setup", "doctor", "reclassify"):
         result["effective_rules"] = customization.scoped(view, getattr(args, "task_work", None) or result.get("route", result).get("work"))
+    if cmd == "resume" and result.get("current") == "user_decision":
+        # 用户已停止执行时，不重新生成继续工作或复验的提示。
+        return result
     if cmd in ("route", "register", "start", "resume", "amend", "trace", "record", "finish"):
         from tools import scope
         result["intent_check"] = scope.guidance(cmd, args, result)
@@ -382,7 +388,7 @@ def dispatch(args, project, config, mode):
         return verify_history(project, board.batch(project, args.id), args.id, args.phase)
     if cmd == "inspect-import":
         return inventory.compare(project, args.upstream.resolve(), args.ref, args.into, config)
-    if cmd in ("register","stage","cancel"):
+    if cmd in ("register","stage","cancel","status"):
         return board.manage(project,shared,SOURCE,args)
     if cmd == "overview":
         return lifecycle.overview(project, SOURCE, shared, config)
@@ -491,7 +497,7 @@ if __name__ == "__main__":
         result = main(args)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         if args.command == "check":
-            partial = args.base and not (args.ci or os.getenv("CI","").lower()=="true")
+            partial = bool(args.base)
             current_only = bool(result.get("historical_not_reverified")) and not partial
             valid = (result.get("status") == ("range_verified" if partial else "current_verified" if current_only else "verified")
                      and result.get("global_verified") is (not partial and not current_only) and not result.get("blockers"))

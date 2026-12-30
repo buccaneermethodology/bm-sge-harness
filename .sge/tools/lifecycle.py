@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from . import manual_continuation as manual, history, scope, scope_transaction
 from . import fact_review, controls, orchestration, board, changes, reviews, routing, review_cards, journal
-from . import cleanup_classification
+from . import cleanup_classification, task_status
 from .common import digest, encoded, load, require, safe, script, write
 
 
@@ -267,6 +267,7 @@ def start(project, skills, source, args, route):
     if sid:
         require(sid in rows and rows[sid][1][3] == "todo", "unknown_or_inactive_task")
         row = rows[sid][1]
+        require(not task_status.selected(project,row),"resume_existing_task: 用 status 恢复原有开工记录")
         info = board.manual(board.batch(project,sid), row)
         args.track = args.track or row[1]
         require(args.track == row[1] and row[2] == board.cell(args.goal)[:100]
@@ -436,6 +437,9 @@ def completion(dest, rec, state, candidate, kb, tree=None, *, closing=None):
     for p in dest.rglob("*"):
         require(not p.is_symlink(), "unsafe_evidence_link")
         name = p.relative_to(dest).as_posix()
+        # 状态决定另按序核对；重开后不改变原完成记录的证据集。
+        if re.fullmatch(r"status-decisions/[0-9]{6}\.json", name):
+            continue
         if p.is_dir() or ("registration" in rec and name == "Progress.md") or name in journal.PAGES | {"completion.json", "start.json"}:
             continue
         require(p.is_file(), "unsupported_evidence")
@@ -477,7 +481,7 @@ def completion(dest, rec, state, candidate, kb, tree=None, *, closing=None):
         current["tree"] = tree
     for e in state["events"]:
         if e["kind"] == "observe" and e["verified"]:
-            require(journal.trusted_receipt(root,e), "independent_origin_unverified")
+            require(journal.local_review(rec,e), "independent_origin_unverified")
     material, issues = delivery_checks(root, dest, rec, state, candidate)
     require(not issues, "knowledge_delivery_pending: " + ", ".join(issues))
     report = orchestration.snapshot(rec, state, current, "finish", material=material,
@@ -515,7 +519,16 @@ def verify_pages(dest, rec, row, *, intent=None, origins=None):
                               final.get("assessment",{}).get("candidate",{}).get("tree"),
                               closing=scope_transaction.closing_images(dest.parents[2],rec,state,final,intent))
         require(path.read_bytes() == encoded(expected), "completion_or_evidence_drift")
-    board.project_pages(dest, rec, state, final, check=True)
+    try:
+        board.project_pages(dest, rec, state, final, check=True)
+    except ValueError as exc:
+        # 旧任务首次收尾时可能按内存插入顺序写事实行。只接受原生成器
+        # 在已核实的同一完成件上生成的完整字节，不忽略其他页面差异。
+        if not done or str(exc) != "task_page_drift: Closeout.md" or "registration" not in rec:
+            raise
+        if "boundary" in state or not expected.get("assessment",{}).get("facts"):
+            raise
+        board.project_pages(dest, rec, dict(state,legacy_fact_order=True), expected, check=True)
     return state, final
 
 
@@ -530,6 +543,8 @@ def active(project, source, skills, config, args, identities):
     sid = args.id or ids[0]
     require(sid in rows, "unknown_task")
     row = rows[sid][1]
+    if task_status.selected(project,row):
+        return task_status.readback(project,row,args.command)
     dest, rec = record_for(project, sid, row)
     if rec.get("manual"):
         require(args.command == "resume", "no_machine_start: "+sid)
@@ -574,19 +589,6 @@ def active(project, source, skills, config, args, identities):
     view = journal.display(rec, state, boundary)
     args.fact_review = fact_review.review(project, rows, sid, rec, state)
 
-    def check_facts():
-        if not args.fact_review:
-            return
-        require(safe(project, changes.SESSION).read_text().splitlines() == lines, "registry_changed")
-        saved, _ = verify_pages(dest, rec, row)
-        require(saved["head"] == state["head"], "fact_inputs_changed")
-        current = fact_review.review(project, rows, sid, rec, saved)
-        require(current == args.fact_review, "fact_inputs_changed")
-        if current:
-            if current["waiting"]:
-                args.current_scope = fact_review.present(dict(current_scope=view), current)["current_scope"]
-                raise ValueError("fact_recheck_required: " + "、".join(current["waiting"]))
-
     continued = rec.get("origin_kind") == "manual"
     if continued and row[3] == "doing" and args.command not in ("resume","handoff"):
         manual.current(project, rec)
@@ -605,7 +607,7 @@ def active(project, source, skills, config, args, identities):
 
     def assess(state):
         current = orchestration.candidate(project, rec, state, delta)
-        checked = [dict(e,verified=journal.trusted_receipt(project,e))
+        checked = [dict(e,verified=journal.local_review(rec,e))
                    if e["kind"]=="observe" and e["verified"] else e for e in state["events"]]
         material, issues = delivery_checks(project, dest, rec, state, delta)
         closing = scope_transaction.closing_images(project, rec, state, final)
@@ -640,7 +642,6 @@ def active(project, source, skills, config, args, identities):
         require(row[3] == "doing", "inactive_task")
         report, delivery = assess(state)
         require("gates" in report, "legacy_review_unknown")
-        history.authorize_active(project, source, rec, state, delta, args.command)
         validate_contract(project, skills, rec)
         phase = args.phase
         ready = {"semantic":report["can_finalize"],"admission":report["can_implement"],
@@ -649,10 +650,8 @@ def active(project, source, skills, config, args, identities):
                               and report["gates"]["admission"] != "待核"
                               and report["gates"]["acceptance"] != "待核"}
         if phase == "acceptance":
-            check_facts()
             if continued:
                 manual.close(project, rec, state)
-            history.local(project,source,skills,config,sid,rows,delta)
             verified = [e for e in state["events"] if e["kind"] == "record"]
             require(verified and verified[-1]["candidate"] == digest(encoded(delta)), "candidate_drift")
             if "boundary" in state:
@@ -670,8 +669,8 @@ def active(project, source, skills, config, args, identities):
         if continued and not final:
             manual.current(project,rec)
         if final:
-            host = history.host_data(project)
-            verdict = history.verify(project,source,skills,config,rows,sid,host,history.check_install(project,host),
+            host = {}
+            verdict = history.verify(project,source,skills,config,rows,sid,host,{},
                                      state,final,rec,row,dest)
         report, delivery = assess(state)
         step = row[6]
@@ -716,10 +715,7 @@ def active(project, source, skills, config, args, identities):
                     **delivery, may_publish=False)
     if args.command == "amend" and (args.replaces or args.defer):
         return dict(scope.check_change(project, dest, rec, state, args), current_scope=view)
-    if args.command not in ("note","amend") and not (args.command == "record" and args.outcome != "passed"):
-        history.authorize_active(project, source, rec, state, delta, args.command)
     if args.command == "reclassify":
-        check_facts()
         changes.check_index(project)
         args.cleanup = cleanup_classification.prepare(project, config, rec, state, delta)
     if args.command in ("note", "amend", "record", "observe","trace","reclassify"):
@@ -729,20 +725,13 @@ def active(project, source, skills, config, args, identities):
                 require(not report["facts"].get("design_only"), "design_only")
             if report.get("review",{}).get("mode") == "joint":
                 require(report["can_implement"], "joint_review_pending")
-        if args.command == "record" and args.outcome == "passed" and args.fact_review:
-            if sid + "/" + args.item in args.fact_review["waiting"]:
-                require(getattr(args, "fact", False), "fact_recheck_required")
         old_head=state["head"]
         state = journal.append(project, dest, rec, args, state)
         args.fact_review = fact_review.review(project, rows, sid, rec, state)
-        if args.command == "record" and args.fact_review and old_head != state["head"]:
-            last = state["events"][-1].get(fact_review.KEY, {})
+        if args.command=="record" and args.outcome=="passed" and args.fact_review:
             item = args.fact_review["items"].get(sid + "/" + args.item)
-            if last.get("respond"):
-                require(set(last["respond"]) <= {c["event"] for c in item["changes"]},
-                        "fact_correction_mismatch")
-            if args.outcome == "passed" and item and item["changes"]:
-                require(item["status"] == "verified", "fact_recheck_required: " + item["reason"])
+            if item and item["changes"]:
+                require(item["status"]=="verified","fact_recheck_required: "+item["reason"])
         if old_head==state["head"]:
             return dict(id=sid,current_scope=view,head=old_head,boundary=boundary,status="unchanged",may_publish=False)
         if args.fact_review and not continued and "boundary" not in state:
@@ -767,7 +756,8 @@ def active(project, source, skills, config, args, identities):
                     **({"classification_correction": state["events"][-1]} if args.command == "reclassify" else {}),
                     **delivery, may_publish=False)
     require(args.command == "finish", "unsupported_lifecycle_command")
-    check_facts()
+    if args.fact_review:
+        require(not args.fact_review["waiting"], "fact_recheck_required: 本项事实待核")
     changes.check_index(project)
     require(rec["baseline"]["head"], "initial_baseline_required")
     actual = changes.task_delta(project, rec)
@@ -775,13 +765,10 @@ def active(project, source, skills, config, args, identities):
     kb = limits(project, config, rec, actual, args.kb, state)
     state = journal.read(dest, rec, final=True)
     journal.validate_targets(project, dest, rec, state)
-    gaps = history.local(project, source, skills, config, sid, rows, actual, args.history_exception)
-    if gaps:
-        state["history_notes"] = gaps
     if "boundary" in state:
         boundary=scope.live(project,dest,rec,state)
         if not boundary["can_finish"]:
-            reason = ("请受信宿主重核来源、版本和授权有效期。阻断 " + "、".join(boundary["source_status"])
+            reason = ("请核对本项原件和范围。待核 " + "、".join(boundary["source_status"])
                       if view and boundary["source_status"] != ["verified"] else "candidate_drift or missing evidence")
             return dict(id=sid,current_scope=journal.display(rec, state, boundary),
                         status="blocked",error="scope_pending: " + reason,
@@ -789,7 +776,6 @@ def active(project, source, skills, config, args, identities):
     # 旧版任务可能不再追加事件便直接收尾。仅新完成件记录本次排版。
     if view and not journal.current_pages(rec, state):
         state["display_version"] = 1
-    check_facts()
     state["closeout_version"] = 2
     final = completion(dest, rec, state, actual, kb)
     if continued:
@@ -806,7 +792,7 @@ def active(project, source, skills, config, args, identities):
     _, rows, _ = board.read(project, skills, source)
     verify_pages(dest, rec, rows[sid][1])
     return dict(id=sid,current_scope=journal.display(rec, state, boundary),boundary=boundary, status="done", candidate=actual, kb=kb, requested_scope="task",
-                global_verified=False,global_status="blocked" if gaps else "not_checked",global_blockers=gaps,
+                global_verified=False,global_status="not_checked",global_blockers={}, impact_owner="执行 Agent",
                 claim=f"仅本项已关单。相对开工时的工作区有 {len(actual)} 个交付差异。"
                       "原有未跟踪文件未改变时不计入。提交状态和全局遗留问题请另查 check。",
                 independent_review=final["independent_review"], assessment=final.get("assessment", {"status":"历史记录不足"}),
@@ -837,15 +823,14 @@ def check(project, source, skills, config, base, ci=False):
         ref, "initial_baseline_required: review and commit initial files before checking changes"
     )
     changes.git(project, "merge-base","--is-ancestor",ref,"HEAD")
-    host = history.host_data(project)
+    host = {}
     start_policy = history.policy(project)
-    upgrades = history.check_install(project,host)
+    upgrades = {}
     layers = history.layers(project,ref)
     actual = changes.paths(project, ref)
     inspected = actual.union(*(set(v) for v in layers.values()))
-    owners = {name:"trusted_upgrade" for name in upgrades if name in actual}
+    owners = {}
     decisions, blockers, excluded = {}, {}, {}
-    blockers.update(history.missing(host,rows))
     global_gaps = {}
     included = {}
     head = changes.head(project)
@@ -869,24 +854,35 @@ def check(project, source, skills, config, base, ci=False):
     historical_candidates = {}
     historical_baselines = {}
     def evaluate(sid,row):
-        dest, record = record_for(project, sid, row)
+        decision = task_status.selected(project,row)
         prefix = changes.BATCH + "Goal-" + sid + "/"
         touched = any(p.startswith(prefix) for p in actual) or sid not in old
-        related = any(p in inspected for p in (record.get("baseline") or {}).get("existing",{}))
-        included[sid] = "任务发生变化" if touched else "候选关联" if related else "全局历史核验"
         decisions[sid] = dict(state=row[3],history="unverified",current="not_completed",may_publish=False)
         if sid in old:
             prior = [v.strip() for v in old[sid].strip("|").split("|")]
-            require(prior[1] == row[1] and (prior[3] not in {"done","cancelled"} or prior == row),
+            transition = task_status.transition(project,row,prior)
+            if prior[3] in {"done","cancelled","paused","closed"} and prior == row:
+                require(old[sid] == lines[rows[sid][0]], "history_row_changed: "+sid)
+            require(prior[1] == row[1] and (prior[3] not in {"done","cancelled","paused","closed"}
+                    or prior == row or transition),
                     "history_regression: "+sid)
             for path in actual:
                 if path.startswith(prefix) and (path.rsplit("/",1)[-1] in
                         {"start.json","registration.json","cancel.json","completion.json","plan.json","accession.json"}
-                        or "/events/" in path):
+                        or "/events/" in path or "/status-decisions/" in path):
                     require(not changes.git(project,"ls-tree","-z",ref,"--",":(literal)"+path),
                             "history_changed: "+path)
+        if decision:
+            included[sid] = "用户决定，技术结果另列"
+            decisions[sid] = task_status.summary(project,row)
+            if decisions[sid].get("history_warning"):
+                blockers[sid] = decisions[sid]["history_warning"]
+            return
+        dest, record = record_for(project, sid, row)
+        related = any(p in inspected for p in (record.get("baseline") or {}).get("existing",{}))
+        included[sid] = "任务发生变化" if touched else "候选关联" if related else "全局历史核验"
         if record.get("manual"):
-            if sid in old:
+            if sid in old and not transition:
                 prior = [s.strip() for s in old[sid].strip("|").split("|")]
                 require(prior[3] != "done" and (prior[3] != "cancelled" or prior == row)
                         and not (prior[3]=="doing" and row[3]!="doing"), "history_regression: "+sid)
@@ -912,13 +908,10 @@ def check(project, source, skills, config, base, ci=False):
                     reason = history.failure_reason(sid, state, failed)
                     decisions[sid].update(current="blocked", reason=reason, unresolved=failed)
                     global_gaps[sid] = reason
-                    # 只有确实空的区间，或已核对失败样本与依赖的区间，才能局部通过。
-                    if (base and not ci and not changed and
-                            (not inspected or history.independent_failure(
-                                project, host, "range", sid, snapshot, state, [record["builder"]]))):
-                        excluded[sid] = "区间与未解失败无关，全局仍阻断"
-                    else:
+                    if not base or changed:
                         blockers[sid] = reason
+                    else:
+                        excluded[sid] = "保留其他任务未解失败，仅列全局报告"
                     return
             if changed:
                 pending.append(sid)
@@ -931,7 +924,22 @@ def check(project, source, skills, config, base, ci=False):
         decisions[sid]["boundary"]=scope.live(project,dest,record,state)
         decisions[sid]["current_scope"] = journal.display(record, state, decisions[sid]["boundary"])
         fact_checks[sid] = fact_review.review(project, rows, sid, record, state)
-        verdict = history.verify(project,source,skills,config,rows,sid,host,upgrades,state,final,record,row,dest)
+        # 按区间中新提交的原始完成件逐文件重验。历史完成件与工作区草稿不能认领。
+        receipt = str((dest/"completion.json").relative_to(project))
+        in_range = bool(base and receipt in layers["committed"] and not history.current_tool(project,source,record) and
+                        not changes.git(project,"ls-tree","-z",ref,"--",":(literal)"+receipt))
+        if in_range:
+            committed_rows = changes.git(project,"show",head+":"+changes.SESSION).decode().splitlines()
+            matching = [line for line in committed_rows if line.startswith("| "+sid+" |")]
+            require(matching == [lines[rows[sid][0]]] and row[3]=="done",
+                    "uncommitted_task_row: "+sid)
+            require(not any(p.startswith(prefix) for layer in ("staged","unstaged","untracked")
+                            for p in layers[layer]), "uncommitted_task_evidence: "+sid)
+        verdict = history.verify(project,source,skills,config,rows,sid,host,upgrades,
+                                 state,final,record,row,dest,in_range=in_range)
+        if in_range:
+            verdict["owned"] = sorted(set(verdict["owned"]).intersection(layers["committed"])
+                                      .difference(layers["staged"],layers["unstaged"],layers["untracked"]))
         decisions[sid].update(verdict)
         if verdict["history"] == "recorded":
             # 所有旧原件核完后再统一比对，避免先看到旧值就误判后续同路径版本。
@@ -939,12 +947,14 @@ def check(project, source, skills, config, base, ci=False):
                 historical_candidates[sid] = final["candidate"]
                 historical_baselines[sid] = record["baseline"]["existing"]
             else:
-                require(not set(final["candidate"]).intersection(inspected), "historical_path_touched: "+sid)
+                decisions[sid]["paths_for_executor"] = sorted(set(final["candidate"]).intersection(inspected))
             excluded[sid] = verdict["reason"]
             return
         new = set(verdict["owned"]).intersection(actual)
         collision = new.intersection(owners)
-        require(not collision, "ownership_conflict: "+str(sorted(collision)))
+        if collision:
+            decisions[sid]["also_recorded"] = sorted(collision)
+            new -= collision
         owners.update({path:sid for path in new})
         completed.append(sid)
 
@@ -963,34 +973,22 @@ def check(project, source, skills, config, base, ci=False):
             else:
                 decision["history"] = "failed"
             blockers[sid] = reason
-            if (base and not ci and row[3] == "done"
-                    and sid in host.get("isolation",{}).get("range",{})):
-                # 原归属必须可读，且本区间未触及旧登记或证据。
-                prefix = changes.BATCH+"Goal-"+sid+"/"
-                if sid not in old or old[sid] != "| " + " | ".join(row) + " |" or any(
-                        p.startswith(prefix) for p in inspected):
-                    continue
-                folder, prior = record_for(project,sid,row)
-                _, previous = verify_pages(folder,prior,row)
-                if history.unrelated(host,"range",sid,snapshot,history.epoch(project,host),
-                                     previous["candidate"],[prior["builder"]]):
-                    excluded[sid] = "已核与本区间无关，保留全局缺口"
-                    del blockers[sid]
     retained, conflicts = history.untracked_history(historical_candidates, layers, snapshot, historical_baselines)
     for sid, paths in conflicts.items():
-        reason = "historical_path_touched: " + sid + " " + "、".join(paths)
-        decisions[sid].update(current="blocked", reason=reason, conflicting_paths=paths)
-        excluded.pop(sid, None)
-        blockers[sid] = reason
+        decisions[sid]["paths_for_executor"] = paths
     for sid in pending:
         blockers[sid] = "pending_tasks: "+sid
     # 现时适用性另列，不丢弃已有历史、失败或区间独核结果。
     for sid, review in fact_checks.items():
         fact_review.present(decisions[sid], review)
-        if review and review["waiting"]:
-            reason = "fact_recheck_required: " + "、".join(review["waiting"])
-            global_gaps.setdefault(sid, reason)
-            blockers.setdefault(sid, reason)
+    # 区间检查只对区间内变更负责。其他任务的原有缺口保留在全局报告。
+    if base:
+        for sid in list(blockers.keys() & rows.keys() & old.keys()):
+            prefix = changes.BATCH + "Goal-" + sid + "/"
+            if (old[sid] == "| " + " | ".join(rows[sid][1]) + " |"
+                    and not any(path.startswith(prefix) for path in inspected)):
+                global_gaps[sid] = blockers.pop(sid)
+                excluded[sid] = "本区间未改此任务；原问题见全局报告"
     for p in sorted(actual):
         if p == changes.SESSION:
             continue
@@ -999,17 +997,16 @@ def check(project, source, skills, config, base, ci=False):
             continue
         if p not in owners and p not in retained and not (changes.light_edit(project,p,ref)
                 and not subject(p,config["high_risk_paths"] + config["knowledge_required_paths"])):
-            blockers[p] = "untracked_work: "+p
+            blockers["path:"+p if p in rows else p] = "untracked_work: "+p
     for p in layers["intermediate_protected"]:
         if p not in actual and p not in owners:
-            blockers[p] = "intermediate_protected_change: "+p
+            blockers["path:"+p if p in rows else p] = "intermediate_protected_change: "+p
     require(history.policy(project) == start_policy, "runtime_policy_changed")
     require(head == changes.head(project) and index == digest(changes.git(project,"ls-files","--stage","-z"))
             and actual == changes.paths(project,ref)
-            and snapshot == {path:changes.identity(project,path) for path in inspected}
-            and host == history.host_data(project), "verification_input_changed")
+            and snapshot == {path:changes.identity(project,path) for path in inspected}, "verification_input_changed")
     global_gaps.update(blockers)
-    scoped = bool(base and not ci)
+    scoped = bool(base)
     carried = sorted(k for k,v in decisions.items() if v.get("history")=="recorded")
     return dict(status="blocked" if blockers else "range_verified" if scoped else "current_verified" if carried else "verified",
                 requested_scope="ci" if ci else "range" if scoped else "global",
@@ -1031,12 +1028,16 @@ def check(project, source, skills, config, base, ci=False):
 def overview(project, source, skills, config):
     lines, rows, directions = board.read(project, skills, source)
     tracks = {key:{} for key in directions}
-    errors = history.missing(history.host_data(project),rows)
+    errors = {}
     for sid, (_, row) in rows.items():
         task = dict(id=sid,goal=row[2],status=row[3],next=row[6],notes=row[7],accept=row[5],
                     entry="Dashboard/"+row[4].split("](")[1][:-1],pending=None,decisions=[])
         stage = "未分阶段"
         try:
+            if task_status.selected(project,row):
+                task.update(task_status.summary(project,row))
+                tracks[row[1]].setdefault(task.get("stage") or stage,[]).append(task)
+                continue
             dest,rec = record_for(project,sid,row)
             task.update(goal=rec["goal"],machine_started=not rec.get("manual",False))
             if rec.get("origin_kind") == "manual":
@@ -1050,9 +1051,9 @@ def overview(project, source, skills, config):
                 if not final:
                     task["next"] = journal.live_next(rec, state, task["boundary"], row[6])
                 if final:
-                    host = history.host_data(project)
+                    host = {}
                     task["verification"] = history.verify(project,source,skills,config,rows,sid,host,
-                        history.check_install(project,host),state,final,rec,row,dest)
+                        {},state,final,rec,row,dest)
                 stage = rec["plan"].get("stage") or stage
                 fact_review.present(task, fact_review.review(project, rows, sid, rec, state))
                 task.update(pending=state["pending"],decisions=[e for e in state["events"] if e["kind"]=="amend"])

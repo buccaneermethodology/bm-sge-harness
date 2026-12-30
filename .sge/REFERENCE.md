@@ -74,13 +74,15 @@ python3 -I -B .sge/sge.py --project ../candidate check --ci --base "$BASE_COMMIT
 
 ## 后继版本的独立复核
 
-在受信项目内运行 `python3 .sge/sge.py successor --base 起点提交 --id 本次高风险核验任务 --distribution 独立目录`。独立目录是当前提交的干净导出或克隆。结果包含完整分发差异和本地保留材料的路径与摘要，仅保存在项目及分发目录以外的受控位置。清单变动时重新复核。没有回执时返回 pending_independent_review 并以非零退出。
+运行 `python3 .sge/sge.py successor --base 起点提交 --id 本次高风险核验任务 --distribution 独立目录`。独立目录是当前提交的干净导出或克隆。结果包含分发差异和本地保留材料的路径与摘要。缺少本次复核意见时返回 pending_independent_review，不能据此报告已复核。其他任务的缺口留在 sessions 和 history，执行者核实实际影响。旧内容找不到对应起点时显示 missing_prior_snapshot。
 
-独立人员从受信提交和实际项目重新核对，检查 history、sessions、open 与逐项证据。外部 JSON 回执包含 version 为 1、task、base、head、binding、actor、origin、evidence、limitations、verdict 为 verified，distribution 与 local 分别填写排序后的全部变化路径，open 填原清单中的全部开放任务。宿主核实独立性与回执原件后，按既有 SGE_REVIEW_LEDGER 机制登记其原始字节摘要。两份文件均须位于两棵树之外。对同一命令追加 --receipt 和回执绝对路径重核。实施者不能自行出具复核或登记独立性。通过仅证明该版范围已独立核对，旧任务、真实验收、check 与发布授权须分别处理。
+独立复核者从实际项目和受验提交核对清单、开放任务及证据。意见文件可直接保存在本项目录的 `successor-review.json`，或使用已有的项目和分发目录外的普通文件。对同一命令追加 `--receipt 意见文件路径`。本项专用意见文件不递归计入自身的受验清单，意见另存摘要。无需登记授信记录。
+
+意见 JSON 包含 version 为 1、task、base、head、binding、actor、origin、evidence、limitations、verdict 为 verified。distribution 和 local 分别填写排序后的全部变化路径，open 沿用清单的开放任务。内容变化后重新核对。工具比对受验范围、提交和参与者名称，无法认证人员身份。执行者另核实际独立性。通过仅说明意见与该候选相符，不关闭任务，不授予发布权限。
 
 ## 兼容入口
 
-[人工接续、升级来源及分层结果](COMPATIBILITY.md) 列出 continue --manual 的预览、核准和恢复，仓外材料的字段及有效期，以及 check、--base、--ci 的覆盖边界。自动放行必须使用可信入口和明确的全量判据。
+[人工接续与升级核验](COMPATIBILITY.md)说明如何从本地原件预览、接续和恢复，以及如何分开理解单项、区间与全局报告。
 
 [按原题逐项核验、追溯变更和恢复事务](SCOPE.md) · 新计划版本 2，旧记录分项未知。原定本地、业务验收与发布分别核对。
 

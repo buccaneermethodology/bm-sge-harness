@@ -90,12 +90,7 @@ class Candidate(unittest.TestCase):
                     time="2026-01-01T00:00:00+00:00")
         path = self.ev.parent / "review.json"
         path.write_text(json.dumps(data))
-        self.cli("observe",*task,"--evidence",path.name)
-        self.cli(*fixture.FINAL, fail="review_pending")
-        ledger = self.folder / "ledger.json"
-        self.env["SGE_REVIEW_LEDGER"] = str(ledger)
-        ledger.write_text(json.dumps({hashlib.sha256(path.read_bytes()).hexdigest():
-                                     dict(actor="reader",origin=data["origin"],independent=True)}))
+        self.env["SGE_REVIEW_LEDGER"] = "/absent/ignored"
         self.cli("observe",*task,"--evidence",path.name)
         self.assertTrue(self.cli(*fixture.FINAL)["independent_review"])
         self.cli("check")
@@ -112,18 +107,12 @@ class Candidate(unittest.TestCase):
         self.cli("gate",*task,"--phase","admission",fail="review_pending")
         self.ev.write_text("预览结果可见")
         self.submit(fail="joint_review_pending")
-        ledger = self.folder / "ledger.json"
-        self.env["SGE_REVIEW_LEDGER"] = str(ledger)
-        receipts = {}
         for phase in review.PHASES:
             current = self.cli("resume",*task)["assessment"]
             data = dict(OPINION, candidate=current["candidate"], version=1, phase=phase,
                         origin="模拟联合核验", time="2026-01-01T00:00:00+00:00", results=current["results"])
             path = self.ev.parent / (phase+".json")
             path.write_text(json.dumps(data))
-            receipts[hashlib.sha256(path.read_bytes()).hexdigest()] = dict(
-                actor="reader",origin=data["origin"],independent=True)
-            ledger.write_text(json.dumps(receipts))
             self.cli("observe",*task,"--evidence",path.name)
             self.cli("gate",*task,"--phase",phase)
             if phase == "semantic":

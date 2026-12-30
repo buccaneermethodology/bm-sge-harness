@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from . import changes, history, scope
+from . import board, changes, scope
 from .common import digest, require, safe
-from .verification import epoch, independent, pin
+from .verification import epoch, pin
 
 KIND = "reclassify"
 
@@ -62,37 +62,18 @@ def check_proof(root, config, record, state, delta, prior, event=None, *, histor
     require(eligible(record, state), "cleanup_classification_ineligible")
     require(not scope.context(root, record, scope.current_scope(record, state["events"]))["invalid"],
             "cleanup_scope_unverified")
-    host = history.host_data(root)
-    require(host, "cleanup_trusted_receipt_required")
-    generation = event["epoch"] if event and historical else epoch(root, host)
-    request = pin([generation, record, prior, delta])
-    proof = host.get("cleanup_reclassifications", {}).get(request)
-    require(proof and proof.get("status") == "verified" and proof.get("task") == record["id"]
-            and proof.get("request") == request and proof.get("mode") == "recoverable_local_cleanup",
-            "cleanup_trusted_receipt_required")
-    independent(proof, [record["builder"], *(e["owner"] for e in state["events"])])
-    require(all(isinstance(proof.get(k), str) and proof[k].strip()
-                for k in ("decision", "reason", "authority")), "cleanup_authority_required")
-    now = datetime.now(timezone.utc)
-    at = scope.instant(event["at"]) if event else now
-    starts, ends = scope.instant(proof["effective_at"]), scope.instant(proof["valid_until"])
-    require(starts <= at < ends and at <= now and (historical or now < ends),
-            "cleanup_authority_inactive")
-    base = Path(os.environ["SGE_COMPAT_LEDGER"]).parent
+    generation = event["epoch"] if event and historical else epoch(root)
+    base = safe(board.batch(root, record["id"]), "cleanup-originals")
 
     def archived(ref):
         path = safe(base, ref)
-        require(root not in path.parents and Path(__file__).resolve().parents[2] not in path.parents
-                and path.is_file() and path.stat().st_nlink == 1, "cleanup_original_missing")
+        require(path.is_file() and path.stat().st_nlink == 1, "cleanup_original_missing: " + ref)
         return changes.identity(base, ref)
 
-    for k in ("authority_original", "review_original"):
-        ref = proof[k]
-        require(archived(ref["ref"]) == ref["identity"], "cleanup_original_drift")
-
-    rows = proof["files"]
-    require(isinstance(rows, dict) and rows and delta.keys() <= rows.keys(),
-            "cleanup_delta_not_covered")
+    # 对每个实际差异都核对接手前文件、保全副本和恢复目标。操作记录不充当用户授权。
+    rows = {name: dict(before=record["baseline"]["existing"].get(name), after=value, archive=name)
+            for name, value in delta.items()}
+    require(rows, "cleanup_delta_not_covered")
     if not historical:
         require(changes.head(root) == record["baseline"]["head"], "cleanup_head_changed")
     entries = tree_entries(root, record["baseline"]["head"])
@@ -110,11 +91,11 @@ def check_proof(root, config, record, state, delta, prior, event=None, *, histor
                 and not subject(name, config["high_risk_paths"] + config["knowledge_required_paths"]),
                 "cleanup_protected_path: " + name)
         require(not record["scope"] or subject(name, record["scope"]), "outside_scope: " + name)
-        require(row["before"] != row["after"]
+        require(isinstance(row["before"], str) and row["before"] != row["after"]
                 and row["before"].startswith(("f:", "x:"))
                 and archived(row["archive"]) == row["before"],
                 "cleanup_archive_drift: " + name)
-        # 只接受恢复到开工提交。原来未跟踪的文件需要先能从仓外原件恢复。
+        # 只接受恢复到开工提交。原来未跟踪的文件需要先能从本地保全件恢复。
         entry = entries.get(name)
         original = None
         if entry:
@@ -129,8 +110,9 @@ def check_proof(root, config, record, state, delta, prior, event=None, *, histor
             require(before == row["before"], "cleanup_baseline_mismatch: " + name)
 
     details = dict(original_classification=record["route"]["classification"],
-                   classification="recoverable_local_cleanup", receipt=pin(proof), candidate=pin(delta), epoch=generation,
-                   reviewer=proof["actor"], decision=proof["decision"], reason=proof["reason"], files=len(rows))
+                   classification="recoverable_local_cleanup", receipt=pin([record["id"], prior, rows, generation]), candidate=pin(delta), epoch=generation,
+                   reviewer="本地文件核对", decision="仅纠正差异分类",
+                   reason="原件摘要匹配，工作区已恢复到开工提交", files=len(rows))
     if event:
         require(all(event[k] == v for k, v in details.items()), "cleanup_receipt_changed")
     return details
@@ -155,7 +137,7 @@ def prepare(root, config, record, state, delta):
             checked(root, config, record, state, delta)
             return None
         except ValueError:
-            # 旧回执撤回或过期后，只有针对当前链头的全新核验可以追加。
+            # 文件或规则变化后，只有针对当前链头的全新核验可以追加。
             pass
     details = check_proof(root, config, record, state, delta, state["head"])
     return dict(details, at=datetime.now(timezone.utc).isoformat())

@@ -85,7 +85,7 @@ def publish(root,lines,rows,rec,state,extra,final=None):
                 "scope_changed_during_write: 事件头变化，执行者须重新接手")
         live = scope.live(root, dest, rec, state)
         require(not live.get("projection_changed") and live["source_status"] == ["verified"],
-                "scope_authorization_changed: 受信宿主需重新核实范围及有效期")
+                "scope_authorization_changed: 执行者须重新核实本任务范围、来源和有效期")
     tx.mkdir()
     _put(tx/"intent.json",encoded(intent).hex())
     _sync(tx.parent)

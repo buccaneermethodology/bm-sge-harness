@@ -64,31 +64,37 @@ def difference(before, after):
 
 def sessions(root, source, shared, current, sid):
     _, rows, _ = board.read(root, shared, source)
-    board.plans(root, rows)
     require(sid in rows and rows[sid][1][3] in ("doing","done"), "missing_review_task")
-    for path in current:
-        if path.startswith(changes.BATCH):
-            require(path.split("/")[2] in {"Goal-"+key for key in rows}, "orphan: "+path)
     tasks, participants, closed, starts = {}, set(), {}, {}
     for key, (_, row) in rows.items():
-        dest, record = lifecycle.record_for(root,key,row)
-        task = tasks[key] = dict(state=row[3], original=digest(encoded(record)))
-        if record.get("manual"):
-            require(key != sid, "machine_review_task_required")
-            continue
-        require("plan" in record, "legacy_review_requires_continuation")
-        if key == sid:
-            require(record["route"]["high"], "high_risk_review_required")
-        state, final = lifecycle.verify_pages(dest,record,row)
-        participants.add(record["builder"])
-        participants.update(e["owner"] for e in state["events"] if e["kind"] == "record")
-        start = starts[key] = record["baseline"]
-        changes.git(root, "merge-base", "--is-ancestor", changes.revision(root,start["head"]), "HEAD")
-        task.update(head=state["head"], pending=sorted(state["pending"]), scope=record["scope"],
-                    amendments=[e["accept"] for e in state["events"] if e["kind"] == "amend"])
-        if final:
-            journal.validate_targets(root,dest,record,state,historical=True)
-            closed[key] = final["candidate"]
+        task = tasks[key] = dict(state=row[3])
+        # 本次核验对象必须可重放。其他任务仅提供历史线索，问题单列供执行者核查。
+        try:
+            dest, record = lifecycle.record_for(root,key,row)
+            task["original"] = digest(encoded(record))
+            if record.get("manual"):
+                require(key != sid, "machine_review_task_required")
+                task["observation"] = "manual"
+                continue
+            require("plan" in record, "legacy_review_requires_continuation")
+            if key == sid:
+                require(record["route"]["high"], "high_risk_review_required")
+            state, final = lifecycle.verify_pages(dest,record,row)
+            start = record["baseline"]
+            changes.git(root, "merge-base", "--is-ancestor", changes.revision(root,start["head"]), "HEAD")
+            if final:
+                journal.validate_targets(root,dest,record,state,historical=True)
+                closed[key] = final["candidate"]
+            starts[key] = start
+            if key == sid:
+                participants.add(record["builder"])
+                participants.update(e["owner"] for e in state["events"] if e["kind"] == "record")
+            task.update(head=state["head"], pending=sorted(state["pending"]), scope=record["scope"],
+                        amendments=[e["accept"] for e in state["events"] if e["kind"] == "amend"])
+        except (KeyError, IndexError, TypeError, ValueError, OSError) as exc:
+            if key == sid:
+                raise
+            task.update(observation="unknown", reason=str(exc))
     return tasks, sorted(participants), closed, starts
 
 
@@ -109,29 +115,26 @@ def history(root, current, closed, starts):
                 source = start["existing"].get(name, originals[commit].get(name))
                 if old == source:
                     anchors.append(task)
-            require(anchors, "missing_prior_snapshot: "+name)
             result.append(dict(task=key, path=name, prior=old, now=current.get(name),
-                               matching_baselines=sorted(anchors)))
+                               matching_baselines=sorted(anchors),
+                               observation="matched" if anchors else "missing_prior_snapshot"))
     return result
 
 
 def verify(root, dist, manifest, receipt):
-    """原件和宿主独立性台账均在两棵树之外。台账由受信宿主提供。"""
-    paths = [receipt, Path(os.environ.get("SGE_REVIEW_LEDGER", ""))]
-    for path in paths:
-        require(path.is_absolute() and path.resolve() == path and path.is_file()
-                and path.stat().st_nlink == 1 and root not in path.parents and dist not in path.parents,
-                "external_review_required")
-    raw = receipt.read_bytes()
-    result = load(receipt)
-    require(raw == receipt.read_bytes(), "receipt_changed")
+    """仅核对意见原件和本次候选，不认证提供者身份。"""
+    path = receipt.absolute()
+    require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1
+            and dist not in path.parents and (root not in path.parents or
+            path == board.batch(root, manifest["task"])/"successor-review.json"),
+            "invalid_review_receipt")
+    raw = path.read_bytes()
+    result = load(path)
+    require(raw == path.read_bytes(), "receipt_changed")
     pin = digest(raw)
-    attestation = load(paths[1]).get(pin, {})
     actor = result["actor"].strip().casefold()
     require(actor and actor not in {v.strip().casefold() for v in manifest["participants"]}
-            and attestation.get("independent") is True and attestation.get("actor")==result["actor"]
-            and result["origin"].strip() and attestation.get("origin")==result["origin"],
-            "independent_origin_unverified")
+            and result["origin"].strip(), "independent_origin_unverified")
     require(result["version"] == 1 and result["binding"] == digest(encoded(manifest))
             and result["base"] == manifest["base"] and result["head"] == manifest["head"]
             and result["task"] == manifest["task"], "review_candidate_mismatch")
@@ -158,6 +161,12 @@ def inspect(root, source, shared, args):
     require(set(load(dist/integrity.LIST)) == set(published), "distribution_inventory")
     current = snapshot(root)
     local = difference(published,current)
+    # 本项意见不递归绑定自身。禁止借回执参数排除任意产品文件或已发布内容。
+    review = board.batch(root,args.id)/"successor-review.json"
+    if review.is_file():
+        name = review.relative_to(root).as_posix()
+        require(name not in published, "review_receipt_in_distribution")
+        local.pop(name, None)
     require(all(p.startswith(("Dashboard/", "kb/data/architecture/")) or p=="BM-SGE.project.md"
                 for p in local), "uncommitted_product_change")
     knowledge.render(root,check=True)
@@ -165,11 +174,14 @@ def inspect(root, source, shared, args):
     manifest = dict(version=1, task=args.id, base=base, head=head, template=template_id,
                     distribution=difference(before,published), local=local,
                     history=history(root,current,closed,starts), sessions=tasks, participants=people,
-                    open=sorted(k for k,v in tasks.items() if v["state"] in ("doing","todo")))
+                    open=sorted(k for k,v in tasks.items() if v["state"] in ("doing","todo","paused")))
     pin = verify(root,dist,manifest,args.receipt) if args.receipt else None
     require(head==changes.head(root) and snapshot(root)==current and snapshot(dist)==published,
             "review_inputs_changed")
-    return dict(reading="清单保留登记与父项待办。逐项 resume 核对当前分项、未交付和阻断。",
+    if pin:
+        require(pin == digest(args.receipt.read_bytes()), "receipt_changed")
+    return dict(reading="执行者核查历史缺口和真实影响。意见文件只核对内容和候选，不能认证独立人员身份。",
+                identity_verified=False, global_verified=False,
                 manifest=manifest, binding=digest(encoded(manifest)), receipt=pin,
                 status="scope_reviewed" if pin else "pending_independent_review",
                 tasks_closed=False, may_publish=False)

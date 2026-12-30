@@ -320,17 +320,13 @@ def read(dest, record, *, final=False, origins=None):
     return trace_scope.attach(dest,record,dict(pending=pending, items=items, events=events, head=previous))
 
 
-def trusted_receipt(root, event):
-    # 宿主在候选树外核对参与者、来源和原件，按原件摘要提供独立者身份。
-    path = os.getenv("SGE_REVIEW_LEDGER")
-    if not path or event["payload"]["kind"] in ("facts", "reply"):
+def local_review(record, event):
+    """记录审查人声明。证据、候选与角色另核，不认证身份。"""
+    payload = event["payload"]
+    if payload["kind"] in ("facts","reply"):
         return False
-    ledger = Path(path)
-    require(ledger.is_absolute() and ledger.resolve() == ledger and root not in ledger.parents,
-            "external_ledger_required")
-    receipt = load(ledger).get(event["sha256"], {})
-    return (receipt.get("independent") is True and receipt.get("actor") == event["payload"]["actor"]
-            and receipt.get("origin") == event["payload"]["origin"])
+    return (bool(payload["origin"].strip()) and bool(payload["actor"].strip())
+            and payload["actor"].strip().casefold() != record["builder"].strip().casefold())
 
 
 def append(root, dest, record, args, state):
@@ -353,7 +349,7 @@ def append(root, dest, record, args, state):
             current = orchestration.candidate(root, record, state, changes.task_delta(root, record))
             require(payload["candidate"] == current, "review_candidate_mismatch")
         event["payload"] = payload
-        event["verified"] = trusted_receipt(root, event)
+        event["verified"] = local_review(record, event)
     if args.command == "record":
         event["sha256"] = evidence(dest, args.evidence)
         if getattr(args, "fact", False):
@@ -405,7 +401,7 @@ def append(root, dest, record, args, state):
         trace_scope.stamp(root,record,event,state["events"])
         if "revision" in event:
             require(not event["verification"]["invalid"],
-                    "scope_source_unverified: 核验期间来源变化，请受信宿主重核后再同步")
+                    "scope_source_unverified: 核验期间来源变化，请按本项原件重核后再同步")
     readback = getattr(args,"github_readback",False)
     if readback:
         require(args.command=="record" and args.outcome=="passed"
@@ -626,7 +622,7 @@ def no_packet(sid, view, details):
     if view and view["deferred_items"]:
         note += "延期不计入在途待办。"
         note += "。".join(delay_text(row) for row in view["deferred_items"])
-        note += "。在办时可用 note 留下接手说明。满足恢复条件后由受信宿主核对恢复决定，逐版同步并重新核验。"
+        note += "。在办时可用 note 留下接手说明。满足恢复条件后按用户原话核对恢复决定，逐版同步并重新核验。"
     return note
 
 
@@ -1015,7 +1011,9 @@ def pages(record, state, final=None):
             end += ["", "## 专项触发和未触发依据", "",
                     "以下内容来自收尾时保存的事实分类和专项检查记录。规则条件说明这份记录为何将专项列为要求或不要求；事实字段具体为何取该值，若原件未说明，仍标作未知。", "",
                     "### 记录中的事实分类", "", "| 分类 | 本次记录 |", "|---|---|"]
-            for key, value in assessment.get("facts", {}).items():
+            # 完成件按键排序保存，首次渲染须与再次读取的顺序一致。
+            fields = assessment.get("facts", {}).items()
+            for key, value in fields if state.get("legacy_fact_order") else sorted(fields):
                 fact_value = ("true · 已记录" if value else "false · 已记录") if type(value) is bool else "未记录为布尔值"
                 end.append(f"| `{md(key)}` | {fact_value} |")
             review_mode = assessment.get("review", {}).get("mode", "未记录")

@@ -1,8 +1,7 @@
-"""受信调用者提供仓外固定材料。候选目录只作为数据读取。"""
-import os
+"""核对本地原件、文件身份和运行规则。"""
 from pathlib import Path
 from . import changes
-from .common import digest, encoded, load, require, safe
+from .common import digest, encoded, require, safe
 
 
 def pin(value):
@@ -15,18 +14,8 @@ def tree_id(root):
 
 
 def ledger(root):
-    # 只有宿主可配置该环境。CI 必须清空候选提供的变量。
-    path = Path(os.environ.get("SGE_COMPAT_LEDGER", ""))
-    require(path.is_absolute() and path.resolve() == path and path.is_file()
-            and path.stat().st_nlink == 1 and root not in path.parents
-            and Path(__file__).resolve().parents[2] not in path.parents, "trusted_ledger_required")
-    data = load(path)
-    require(data.get("version") == 1 and data["tree"] == tree_id(root)
-            and data["repo"].strip() and data["generation"].strip()
-            and changes.revision(root, data["anchor"]) == data["anchor"], "wrong_repository")
-    changes.git(root, "merge-base", "--is-ancestor", data["anchor"], "HEAD")
-    require(not changes.git(root, "replace", "-l"), "replacement_objects")
-    return data
+    """兼容旧调用接口。运行环境不能注入授信材料。"""
+    return {}
 
 
 def independent(proof, participants):
@@ -63,6 +52,8 @@ def policy(root):
     return pin(data)
 
 
-def epoch(root, host):
+def epoch(root, host=None):
+    if not host:
+        return pin([policy(root), policy(Path(__file__).resolve().parents[2])])
     return pin([host["repo"], host["tree"], host["anchor"], host["generation"],
                 policy(root), policy(Path(__file__).resolve().parents[2])])

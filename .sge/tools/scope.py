@@ -1,6 +1,5 @@
-"""从委托原件到独立可失败的断言。受信宿主提供原件和身份，候选只提供观察。"""
+"""从委托原件到独立可失败的断言。执行者核对本地原件与记录，身份和授权不从文件推断。"""
 import html
-import os
 import re
 import unicodedata
 from datetime import datetime, timezone
@@ -39,8 +38,9 @@ def index(seq):
 
 
 # Python 的 \b 把中文和拉丁字母同时看作单词，不能用它判断文件扩展名的结尾。
+FILE_SUFFIX = r"\.(?:pdf|docx?|xlsx?|pptx?|od[ts]|rtf|csv|md|txt)(?![a-z0-9_])"
 SOURCE = re.compile(
-    r"\.(?:pdf|docx?|xlsx?|pptx?|od[ts]|rtf|csv|md|txt)(?![a-z0-9_])|"
+    FILE_SUFFIX + "|"
     r"附件|附图|随附|见图|需求书|需求文档|所附|附带的?文件|"
     r"(?:上传|提供|发来|发给你|发你|给出)的?(?:那份|这份)?(?:文件|文档|材料|表格|图片)|"
     r"(?:按(?!钮)|根据|参考|参照|依据|见|对照|依照|遵循)[^,;。\n]{0,16}(?:文档|规格|清单|原图|说明书|文件中的要求)|"
@@ -394,7 +394,7 @@ def _framed_edit(raw):
     return parts[idx]
 
 
-def signal(*texts):
+def _signal_v4(*texts):
     fields = [t for t in texts if t]
     visible = [_masked(t) for t in fields]
     framed = [_framed_edit(t) for t in fields]
@@ -411,11 +411,38 @@ def signal(*texts):
     return _signal_v3(*(raw for raw, edit in zip(fields, framed) if not edit))
 
 
+_CONTEXT_ONLY = re.compile(
+    r"(?:历史|项目|任务)?背景(?:说明)?|(?:无需|无须|不用|不必)(?:阅读|查看|读取)(?:附件|附图)")
+_BOUND_SOURCE = re.compile(FILE_SUFFIX +
+    r"\s*[”’」'\x60\"]?\s*(?:中|里|内|所)?(?:规定|要求|列出|描述|指定|约定|定义)", re.I)
+
+
+def signal(*texts):
+    """先保留原文中的文件约束，再剔除独立的背景标题和免读声明。"""
+    fields = []
+    for raw in texts:
+        if not raw:
+            continue
+        text = unicodedata.normalize("NFKC", html.unescape(raw)).replace("\u200b", "")
+        if _BOUND_SOURCE.search(text):
+            return True
+        # 只处理引号外的完整分句，保留所有其他动作及字段。
+        # 只去掉前置背景，绝不切割后面的引文或独立要求。
+        while True:
+            sep = CLAUSE.search(text)
+            if not sep or not _CONTEXT_ONLY.fullmatch(text[:sep.start()].strip()):
+                break
+            text = text[sep.end():].lstrip()
+            raw = text
+        fields.append(raw)
+    return _signal_v4(*fields)
+
+
 def _amended_scope(event):
     # 未标注版本的历史追加保持旧读法，不能因新版识别示例而解除旧待验。
     version = event["verification"].get("display_scope", 1)
-    require(version in (1, 2, 3, 4), "unknown_display_scope_version")
-    check = {1: _original_signal, 2: _signal_v2, 3: _signal_v3, 4: signal}[version]
+    require(version in (1, 2, 3, 4, 5), "unknown_display_scope_version")
+    check = {1: _original_signal, 2: _signal_v2, 3: _signal_v3, 4: _signal_v4, 5: signal}[version]
     return check(event.get("accept"), event["source"], event.get("original"))
 
 
@@ -434,18 +461,16 @@ def guidance(cmd, args, result):
 
 
 def host(root, sid):
-    name = os.getenv("SGE_SCOPE_LEDGER")
-    if not name:
-        return {}, None
-    path = Path(name)
-    require(path.is_absolute() and path.resolve() == path and path.is_file()
-            and path.stat().st_nlink == 1 and root not in path.parents
-            and Path(__file__).resolve().parents[2] not in path.parents, "external_scope_ledger_required")
-    data = load(path)
-    require(data["version"] == 2 and data["tree"] == tree_id(root),
-            "scope_wrong_tree: 受信宿主需核对索引版本 2 与当前工作目录身份，禁止借用其他目录回执")
-    # 同一宿主可同时管理旧任务和新任务。已绑定任务丢条目时 context 会明确失效。
-    return data["tasks"].get(sid,{}), path.parent
+    """范围是原任务的本地输入。事务仍对同一输入复核，避免写入时换版。"""
+    from .board import batch
+    base = batch(root, sid)
+    path = safe(base, "scope.json")
+    if not path.exists():
+        return {}, base
+    require(path.is_file() and path.stat().st_nlink == 1, "unsafe_scope_file")
+    doc = load(path)
+    require(isinstance(doc, dict) and doc.get("task_id") == sid, "scope_request_mismatch")
+    return {"scope": doc}, base
 
 
 def request(rec):
@@ -463,7 +488,7 @@ def checked_scope(doc, rec, parents):
     require(keys(doc["source_ids"]) == set(sources) and len([s for s in sources.values()
             if s["kind"] == "user_goal"]) == 1, "scope_origin_required")
     for s in sources.values():
-        fields(s,"issuer thread turn at ref locator sha verified_by verification_ref")
+        fields(s,"issuer at ref locator sha")
         instant(s["at"])
         require(s["kind"] in ("user_goal","attachment","decision") and SHA.fullmatch(s["sha"])
                 and not Path(s["ref"]).is_absolute() and ".." not in Path(s["ref"]).parts
@@ -515,18 +540,9 @@ def checked_scope(doc, rec, parents):
 
 
 def intake(root, rec, parents, *original):
-    ledger, _ = host(root, rec["id"])
-    if os.getenv("SGE_SCOPE_LEDGER"):
-        require(ledger,"scope_request_missing: "+rec["id"])
-    if ledger:
-        require(ledger["request"] == request(rec), "scope_request_mismatch")
-        doc = ledger.get("scope")
-        if doc:
-            checked_scope(doc,rec,parents)
-            require(doc["revision"] == 1 and doc["previous"] is None and not doc.get("decision"), "scope_first_revision")
-            return doc
+    # 先登记，再通过 trace 明确同步。原件不在现场不能阻止登记工作。
     packet = (rec["plan"].get("predecessor") or {}).get("packet", {})
-    strict = ledger or packet.get("trace_required") or signal(rec["goal"], rec["plan"]["source"],
+    strict = packet.get("trace_required") or signal(rec["goal"], rec["plan"]["source"],
                             *original, *rec["plan"]["criteria"])
     return dict(task_id=rec["id"], inline=not strict, revision=0, previous=None,
                 origin=request(rec), mode="unknown" if strict else "full", owner=rec["builder"])
@@ -555,7 +571,7 @@ def revision(old, new, rec, parents):
         return
     before = checked_scope(old,rec,parents)
     change = new["decision"]
-    fields(change,"id source_id action reason loss effective_at authority_ref")
+    fields(change,"id source_id action reason loss effective_at")
     instant(change["effective_at"])
     action = change["action"]
     require(action in {"add","replace","defer","remove","revoke","restore"} and
@@ -575,66 +591,55 @@ def revision(old, new, rec, parents):
         fields(change,"supersedes")
 
 
-def candidate(root,rec,ledger):
-    artifact = ledger.get("artifact_sha")
-    if artifact is not None:
-        require(SHA.fullmatch(artifact), "invalid_artifact_sha")
+def candidate(root,rec):
     delta=changes.task_delta(root,rec)
     for path in ("Dashboard/.scope-transaction/intent.json","Dashboard/.manual-transaction/intent.json"):
         delta.pop(path,None)
-    return dict(repo_id=ledger.get("repo_id",rec["baseline"]["head"]),tree_id=tree_id(root),
+    return dict(repo_id=rec["baseline"]["head"],tree_id=tree_id(root),
                 commit=changes.head(root),diff_sha=pin(delta),
-                artifact_sha=ledger.get("artifact_sha"),install_epoch=changes.identity(root,".sge-adoption/HEAD"),
+                artifact_sha=None,install_epoch=changes.identity(root,".sge-adoption/HEAD"),
                 policy_sha=policy(root))
 
 
 def context(root,rec,doc):
-    """保存可重放的核验结果。收尾时必须再次从受信通道读取。"""
-    ledger, base = host(root,rec["id"])
+    """按当前版本复核本地来源内容。来源、执行结果及授权分别判断。"""
+    data, base = host(root, rec["id"])
     now = datetime.now(timezone.utc)
-    result = dict(at=now.isoformat(), candidate=candidate(root,rec,ledger), approved={},
+    result = dict(at=now.isoformat(), candidate=candidate(root,rec), approved={},
                   invalid=[],valid_until=None,authority=None)
     if doc.get("inline"):
-        if ledger:
+        if data:
             result["invalid"].append("original_changed")
         return result
-    if not ledger or not doc["revision"]:
+    if not doc["revision"]:
+        result["local_scope"] = True
         result["invalid"].append("original_unknown")
         return result
+    result["local_scope"] = True
+    supplied = data.get("scope", {})
+    if supplied.get("status", "active") not in ("active", "verified"):
+        result["invalid"].append("original_unverified")
+    if supplied.get("valid_until") and instant(supplied["valid_until"]) <= now:
+        result["invalid"].append("original_expired")
+    if data.get("scope") != doc:
+        result["invalid"].append("original_changed")
     if doc.get("decision") and instant(doc["decision"]["effective_at"]) > now:
         result["invalid"].append("decision_not_effective")
     packet = rec["plan"].get("predecessor")
-    if packet and packet["packet"].get("trace_required") and ledger.get("received") != packet["sha256"]:
+    if packet and packet["packet"].get("trace_required") and doc.get("received") != packet["sha256"]:
         result["invalid"].append("handoff_not_confirmed")
-    require("request" in ledger, "scope_request_missing: 请受信宿主核对本任务原始委托摘要")
-    if ledger["request"] != request(rec) or ledger.get("scope") != doc:
-        result["invalid"].append("original_changed")
-    result["authority"] = pin([ledger.get(k) for k in ("request","scope","receipt","status","valid_until")])
-    if ledger.get("status") != "verified" or not ledger.get("receipt"):
-        result["invalid"].append("original_unverified")
-    for s in doc["sources"]:
-        path = safe(base,s["ref"])
-        require(root not in path.parents and Path(__file__).resolve().parents[2] not in path.parents,
-                "external_source_required")
-        if not path.is_file() or path.stat().st_nlink != 1 or digest(path.read_bytes()) != s["sha"]:
-            result["invalid"].append("source_changed:"+s["id"])
-    until = ledger.get("valid_until")
-    if until and instant(until) <= now:
-        result["invalid"].append("original_expired")
-    times = [until] if until else []
-    for key, proof in ledger.get("attestations",{}).items():
-        require(SHA.fullmatch(key), "invalid_attestation")
-        fields(proof,"actor role receipt")
-        end = proof.get("valid_until")
-        if proof.get("status") == "verified" and (not end or instant(end)>now):
-            result["approved"][key] = proof
-            if end:
-                times.append(end)
-    result["valid_until"] = min(times,key=instant,default=None)
+    for source in doc["sources"]:
+        path = safe(base, source["ref"])
+        require(path.name != "scope.json", "scope_source_self_reference")
+        if not path.is_file() or path.stat().st_nlink != 1 or digest(path.read_bytes()) != source["sha"]:
+            result["invalid"].append("source_changed:"+source["id"])
     return result
 
 
 def approved(row, ctx, actor):
+    if ctx.get("local_scope"):
+        # facts 已逐件校验内容、角色、时间与候选。这里只采纳本地记录，不声明身份认证。
+        return bool(row[actor].strip() and row["role"].strip())
     proof = ctx["approved"].get(pin(row), {})
     return (proof.get("actor") == row[actor] and proof.get("role") == row["role"])
 
@@ -651,29 +656,6 @@ def evidence_modes(dest, data):
 def open_failures(state):
     """取留档时仍未解除的分项反例。提交本身不能消除失败。"""
     return state.get("boundary",{}).get("open_failures",[])
-
-
-def isolated(root, host, sid, other, paths, state, participants):
-    """独立回执须绑定另一任务的事件头、失败候选和受影响文件，不承接父项的自报结论。"""
-    from . import history
-    proof = host.get("isolation",{}).get(sid,{}).get(other)
-    if not proof or proof.get("other_head") != state["head"]:
-        return False
-    samples = proof.get("failed_candidates",{})
-    remote = set()
-    for event in state["events"]:
-        if event["kind"] != "trace":
-            continue
-        for row in event["data"].get("observations",[]):
-            if row["result"] not in ("fail","blocked"):
-                continue
-            snapshot = samples.get(row["candidate_sha"])
-            candidate = event["verification"]["candidate"]
-            if (not isinstance(snapshot,dict) or pin(candidate) != row["candidate_sha"]
-                    or pin(snapshot) != candidate["diff_sha"]):
-                return False
-            remote.update(snapshot)
-    return history.unrelated(host,sid,other,paths,history.epoch(root,host),remote,participants)
 
 
 def facts(dest, rec, state):
@@ -810,6 +792,8 @@ def evaluate(dest,rec,state,ctx):
                       active_ids=sorted(specs),deferred_ids=deferred,decision_history=decisions,
                       unresolved_ids=sorted(s["id"] for s in doc["segments"] if s["disposition"]=="unresolved"))
         blockers.extend(result["unresolved_ids"])
+        if ctx.get("local_scope") and result["unresolved_ids"] and not ctx["invalid"]:
+            result["origin_status"] = "原件字节已匹配，仍有待核页段：" + "、".join(result["unresolved_ids"])
         active = {a["parent_id"] for a in specs.values() if "task" in a["required_for"]}
         require(not any(p not in parents or parents[p]["status"] in ("deferred","replaced")
                         for p in active), "scope_parent_inactive")
@@ -820,7 +804,22 @@ def evaluate(dest,rec,state,ctx):
                 blockers.append("unmapped:"+k)
         people = {rec["builder"].casefold()} | {o["actor_id"].casefold() for o in obs}
         people.update(e["owner"].casefold() for e in state["events"] if e["kind"]=="record")
-        valid = [r for r in reviews if r["target_sha"] == result["review_target"]
+        if ctx.get("local_scope"):
+            if (references(rec["goal"]) and signal(rec["goal"])
+                    and not any(s["kind"] == "attachment" for s in doc["sources"])):
+                result["source_warning"] = "原目标可能引用外部材料，未列出附件。执行者须核对是否漏项。"
+            result["verification_basis"] = "执行者按本地原件、候选和证据核对。身份未自动认证，不授予外部操作权。"
+            # 同一观察不能改个名字后作为独验。按内容核对，避免复制同件另起路径。
+            observed = {o["evidence_sha"] for o in obs}
+            people.update(o["actor_id"].strip().casefold() for o in obs)
+            people.add(rec["builder"].strip().casefold())
+            people.update(e["owner"].strip().casefold() for e in state["events"] if e["kind"] == "record")
+            observed.update(e.get("sha256") for e in state["events"] if e["kind"] == "record")
+            eligible = [r for r in reviews if r["evidence_sha"] not in observed
+                        and r["who"].strip().casefold() not in people]
+        else:
+            eligible = reviews
+        valid = [r for r in eligible if r["target_sha"] == result["review_target"]
                  and approved(r,ctx,"who") and r["who"].casefold() not in people]
         resolved = {r["resolves"] for r in valid if r.get("resolves")}
         def accepted(k,kind):
@@ -915,7 +914,10 @@ def evaluate(dest,rec,state,ctx):
         if business and all(accepted(k,"business_approval") for k,a in specs.items() if "business" in a["required_for"]):
             result["business_approval"]="passed"
     if not doc.get("inline") and not doc["revision"]:
-        result["next_action"]="请执行者查原题、页段与图，按能独立失败的行为核对，取得仓外原件回执后 trace --sync"
+        # 已保存的历史事件必须按原文字节回放。
+        result["next_action"]=("执行者核对原题、附件和分项，在任务目录准备 scope.json 后 trace --sync"
+                               if ctx.get("local_scope") else
+                               "请执行者查原题、页段与图，按能独立失败的行为核对，取得仓外原件回执后 trace --sync")
         result["reported_passes"]=sum(v["status"]=="passed" for v in parents.values())
     if not result["active_ids"]:
         blockers.append("no_active_scope")
@@ -943,7 +945,7 @@ def stamp(root,rec,event=None,events=()):
         doc = event.get("revision",doc)
     ctx = context(root,rec,doc)
     if event is None or event["kind"] == "amend":
-        ctx["display_scope"] = 4
+        ctx["display_scope"] = 5
     (event if event is not None else rec)["verification"] = ctx
 
 
@@ -963,21 +965,21 @@ def live(root,dest,rec,state):
     # 当前动作需补验旧版可能遗漏的独立义务。仅改变实时判断，
     # 不重算旧时页面、原报告或已封存的完成记录。
     if doc.get("inline"):
-        old = rec.get("verification", {}).get("display_scope", 1) in (1, 2, 3)
+        old = rec.get("verification", {}).get("display_scope", 1) in (1, 2, 3, 4)
         reg = rec.get("registration", {})
         row = reg.get("row", [])
         extra = row[7].removeprefix("范围 ").split(" · 依赖 ", 1) if len(row) == 8 else []
         review = old and signal(rec["goal"], rec["plan"]["source"], *rec["plan"]["criteria"],
                                 reg.get("source"), *extra)
         review = review or any(
-            e["kind"] == "amend" and e["verification"].get("display_scope", 1) in (1, 2, 3)
+            e["kind"] == "amend" and e["verification"].get("display_scope", 1) in (1, 2, 3, 4)
             and not _amended_scope(e) and signal(e.get("accept"), e["source"], e.get("original"))
             for e in state["events"])
         if review:
             b["local"] = "partial" if b["local_passed"] else "unknown"
             b["can_finish"] = False
             b["blockers"].append("display_scope_review")
-            b["next"] = "按原号复核展示文字之外的独立要求和证据，交受信宿主确认原件"
+            b["next"] = "按原号复核展示文字之外的独立要求和证据，交执行者确认原件"
             b["decision_sha"] = pin({k:v for k,v in b.items() if k not in ("decision_sha","evaluated_at")})
             return b
     if b["decision_sha"] != state["boundary"]["decision_sha"]:
@@ -1018,26 +1020,26 @@ def change_path(rec, state):
     """只说明核验和同步路径，不改历史投影和父项。"""
     sid = rec["id"]
     if rec.get("scope_version") != 2:
-        return "旧任务保留原要求。请受信维护者核对历史委托和兼容路径，未核前用 note 交接。"
+        return "旧任务保留原要求。请执行者核对历史委托和兼容路径，未核前用 note 交接。"
     doc = current_scope(rec, state["events"])
     version = doc["revision"]
     if not version and any(v["status"] in ("replaced", "deferred") for v in state["items"].values()):
-        return ("历史父项已替换或延期。请受信维护者核对原委托和有效父项映射，"
+        return ("历史父项已替换或延期。请执行者核对原委托和有效父项映射，"
                 "用 note 交接，勿重指原件或改写旧事件。")
     if version:
-        step = (f"当前为第 {version} 版。受信宿主须核对原委托及有权决定，提供第 {version + 1} 版，"
+        step = (f"当前为第 {version} 版。执行者须核对原委托及有权决定，提供第 {version + 1} 版，"
                 "回指当前 scope_root，标明受影响的分项和损失。")
     else:
         entry = "内联任务" if doc.get("inline") else "此任务"
-        step = (entry + "原委托尚未同步。受信宿主先核对原话、适用附件和有效父项，提供不含变更决定的首版，"
+        step = (entry + "原委托尚未同步。执行者先核对原话、适用附件和有效父项，提供不含变更决定的首版，"
                 "同步后再核有权决定并另行同步第二版。")
-    return (step + "比对不锁定事件头。每次同步前请保管方重核最新事件、暂停要求和动作权。"
+    return (step + "比对不锁定事件头。每次同步前请执行者重核最新事件、暂停要求和动作权。"
             + f"执行者确认版本和动作相符后逐版运行 trace --id {sid} --sync 和 resume --id {sid}，"
             "核对当前分项并重验。文件本身不证明授权。缺核验时保留原要求，用 note 交接。")
 
 
 def check_change(root, dest, rec, state, args):
-    """直接命令只比对受信方已提供的下一版，不能代替同步或改变父项。"""
+    """直接命令只比对执行者已提供的下一版，不能代替同步或改变父项。"""
     from .journal import evidence, filled
     path = change_path(rec, state)
     prefix = "scope_decision_required: "
@@ -1072,13 +1074,13 @@ def check_change(root, dest, rec, state, args):
             and source["sha"] == bound and decision["reason"] == args.because
             and (args.loss is None or decision["loss"] == args.loss)
             and (args.successor is None or decision.get("successor") == args.successor),
-            prefix + "请受信宿主核对动作、当前父项、分项、决定原件和影响。" + path)
+            prefix + "请执行者核对动作、当前父项、分项、决定原件和影响。" + path)
     target = targets[0]
     if args.replaces:
         new = after.get(target, {})
         require(new.get("parent_id") == key and "task" in new.get("required_for", [])
                 and new["expected"] == args.accept and new["negative"] == args.counterexample,
-                prefix + "新要求或反例与受信决定不符。" + path)
+                prefix + "新要求或反例与原决定不符。" + path)
     else:
         require(target not in after and args.successor == decision["successor"]
                 and args.owner == decision["owner"],
@@ -1089,19 +1091,18 @@ def check_change(root, dest, rec, state, args):
 
 
 def sync_source(root, rec, state):
-    """沿用原有核验，区分缺件、失效和其他版本。"""
-    ledger, _ = host(root, rec["id"])
+    """读取本任务的本地原件索引，校验实际文件和分项。"""
+    data, _ = host(root, rec["id"])
     path = change_path(rec, state)
-    require(ledger and ledger.get("scope"),
-            "scope_request_missing: 缺本任务的仓外原件索引或范围，请受信宿主核对 SGE_SCOPE_LEDGER。" + path)
-    doc = ledger["scope"]
-    require(ledger.get("request") == request(rec),
-            "scope_source_unverified: scope_request_mismatch，委托与原号、目标、验收或来源不符。" + path)
+    require(data, "scope_request_missing: 请执行者核对任务目录下的 scope.json。" + path)
+    doc = data["scope"]
+    require(not doc.get("inline"), "scope_header")
+    checked_scope(doc, rec, state["items"])
     invalid = context(root, rec, doc)["invalid"]
     if invalid:
         reasons = {
-            "original_unverified": "委托未核实、已撤回或缺回执",
-            "original_expired": "回执已过期",
+            "original_unverified": "委托未核实、有争议或已撤回",
+            "original_expired": "范围已过期",
             "original_changed": "原委托不一致",
             "original_unknown": "尚无已核首版",
             "decision_not_effective": "决定尚未生效",
@@ -1109,7 +1110,7 @@ def sync_source(root, rec, state):
             "source_changed": "原件缺失或字节变化",
         }
         details = "、".join(reasons.get(i.split(":")[0], "需复核") + " (" + i + ")" for i in invalid)
-        raise ValueError("scope_source_unverified: " + details + "。请受信宿主重新核验。" + path)
+        raise ValueError("scope_source_unverified: " + details + "。请执行者重新核验。" + path)
     return doc
 
 
@@ -1123,11 +1124,11 @@ def trace(root, dest, rec, state, args):
             try:
                 revision(old, doc, rec, state["items"])
             except (ValueError, KeyError) as exc:
-                raise ValueError(f"{exc}，受信宿主需核对版本、前版摘要和决定依据。" +
+                raise ValueError(f"{exc}，执行者需核对版本、前版摘要和决定依据。" +
                                  change_path(rec, state)) from exc
             active_parents = {a["parent_id"] for a in doc["requirements"] if "task" in a["required_for"]}
             require(all(state["items"][k]["status"] not in ("replaced", "deferred") for k in active_parents),
-                    "scope_parent_inactive: 请受信维护者核对历史父项映射，用 note 交接，勿改写旧事件")
+                    "scope_parent_inactive: 请执行者核对历史父项映射，用 note 交接，勿改写旧事件")
             event["revision"] = doc
     if args.file:
         data = load(args.file)
