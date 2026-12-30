@@ -217,7 +217,7 @@ def begin(root, source, shared, identities, args):
     rec = dict(id=sid, track=data["current"][1], goal=doc["goal"], accept="\n".join(doc["criteria"]),
                builder=actor, scope=[], contract=None, protocol="proportional", route=route,
                baseline=data["baseline"], rules=lifecycle.rule_hash(source), plan=plan,
-               policy=history.policy(root), verifier=history.verifier(source),
+               policy=history.policy(root), assessment_binding=1, verifier=history.verifier(source),
                origin_kind="manual", local_continuation=True, checks=doc["checks"], failures=doc["failures"], preview=data, historical_start=None, continued_at=board.now(), preview_binding=preview_id)
     dest = board.batch(root,sid)
     from . import scope

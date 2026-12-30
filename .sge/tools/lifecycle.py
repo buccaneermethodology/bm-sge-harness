@@ -293,7 +293,7 @@ def start(project, skills, source, args, route):
     rec = dict(id=sid, track=args.track, goal=args.goal, accept="\n".join(args.accept),
                builder=args.builder, contract=args.contract, scope=args.scope, protocol="proportional",
                rules=rule_hash(source), route=route, baseline=changes.baseline(project), policy=history.policy(project),
-               verifier=history.verifier(source))
+               assessment_binding=1, verifier=history.verifier(source))
     validate_contract(project, skills, rec)
     if "intake" in route:
         route["agreement"] = dict(behavior=args.goal, entry=args.contract, expected=args.accept,
@@ -404,7 +404,7 @@ def carry(project, source, skills, identities, dest, old, lines, rows):
     rec = {k: old[k] for k in ("id", "track", "goal", "accept", "scope", "builder", "baseline",
                                "contract", "protocol")}
     rec.update(legacy_start=digest((dest / "start.json").read_bytes()),
-               policy=history.policy(project), verifier=history.verifier(source),
+               policy=history.policy(project), assessment_binding=1, verifier=history.verifier(source),
                plan=dict(version=1, stage=None, source="旧任务原始验收条件", counterexample=None,
                          level="local", criteria=[old["accept"]], predecessor=None),
                rules=rule_hash(source), route=route)
@@ -447,6 +447,9 @@ def completion(dest, rec, state, candidate, kb, tree=None, *, closing=None):
     result = dict(version=1, task=rec["id"],
                 head=state["head"], candidate=candidate, evidence=evidence, kb=kb,
                 may_publish=False)
+    if state.get("assessment_binding") == 1:
+        result["assessment_binding"] = 1
+        result["closing_verifier"] = state["closing_verifier"]
     if "verifier" in rec:
         result["evidence_executable"] = {
             name: bool((dest/name).stat().st_mode & 0o111) for name in evidence
@@ -489,6 +492,13 @@ def completion(dest, rec, state, candidate, kb, tree=None, *, closing=None):
     require(report["policy"] != "冲突待定", "review_policy_conflict")
     require(report.get("review", {}).get("status") == "clear", "review_pending")
     require(not report["required_checks_pending"], "required_check_pending")
+    require(all(c["status"] in {"pass", "not_applicable"} and not c["blocks"]
+                for c in report["checks"] if c["id"] == "authority"), "external_authority_pending")
+    # 只检查本次收尾相关门槛。仅禁止后续实施或发布的提示不能阻止本地收尾。
+    require(report.get("can_finalize") is True and not any(
+        {"conclusion", "semantic", "acceptance", "admission", "security", "safety"}.intersection(c["blocks"])
+        or (c["id"] in {"security", "safety"} and c["status"] in {"fail", "unknown"})
+        for c in report["checks"]), "current_conclusion_blocked")
     if "boundary" in state:
         report["boundary"]=state["boundary"]
         if state["boundary"]["independent"]=="passed":
@@ -504,6 +514,10 @@ def verify_pages(dest, rec, row, *, intent=None, origins=None):
         require(path.is_file(), "missing_completion")
         final = load(path)
     state = journal.read(dest, rec, final=done, origins=origins)
+    if final and final.get("assessment_binding") == 1:
+        state["assessment_binding"] = 1
+        require(re.fullmatch(r"[0-9a-f]{64}", final.get("closing_verifier", "")), "closing_verifier_missing")
+        state["closing_verifier"] = final["closing_verifier"]
     if final and final.get("history_notes"):
         state["history_notes"] = final["history_notes"]
     if final and final.get("closeout_version") == 2:
@@ -518,6 +532,7 @@ def verify_pages(dest, rec, row, *, intent=None, origins=None):
         expected = completion(dest, rec, state, final["candidate"], final["kb"],
                               final.get("assessment",{}).get("candidate",{}).get("tree"),
                               closing=scope_transaction.closing_images(dest.parents[2],rec,state,final,intent))
+        expected = history.original_projection(rec, final, expected, state)
         require(path.read_bytes() == encoded(expected), "completion_or_evidence_drift")
     try:
         board.project_pages(dest, rec, state, final, check=True)
@@ -592,7 +607,8 @@ def active(project, source, skills, config, args, identities):
     continued = rec.get("origin_kind") == "manual"
     if continued and row[3] == "doing" and args.command not in ("resume","handoff"):
         manual.current(project, rec)
-    delta = changes.task_delta(project, rec)
+    ownership = {}
+    delta = changes.task_delta(project, rec, ownership=ownership)
     risks = [p for p in delta if changes.protected(p) or subject(p, config["high_risk_paths"])]
     if args.command in ("budget","receive","audit"):
         require(row[3]=="doing" and "controls" in rec,"inactive_or_unbound_controls")
@@ -682,7 +698,7 @@ def active(project, source, skills, config, args, identities):
         if "contract_advisories" in report:
             current_route = dict(route, agreement=dict(route["agreement"], advisories=report["contract_advisories"]))
         details = journal.handoff_details(rec, state, boundary, origins, args.fact_review)
-        return dict(id=sid,handoff_details=details,current_scope=view, boundary=boundary, verification=verdict, global_verified=False, pending=state["pending"], next=step, assessment=report,
+        return dict(id=sid,handoff_details=details,other_task_paths=ownership,current_scope=view, boundary=boundary, verification=verdict, global_verified=False, pending=state["pending"], next=step, assessment=report,
                     continuation=(dict(time=rec["continued_at"], actor=rec["builder"], historical_start=None,
                                        review_id=manual.receipt(project, rec, state)) if continued else None),
                     scope_change=(scope.change_path(rec, state) if not final and rec.get("scope_version") == 2 else None),
@@ -777,6 +793,8 @@ def active(project, source, skills, config, args, identities):
     if view and not journal.current_pages(rec, state):
         state["display_version"] = 1
     state["closeout_version"] = 2
+    state["assessment_binding"] = 1
+    state["closing_verifier"] = history.verifier(source)
     final = completion(dest, rec, state, actual, kb)
     if continued:
         manual.close(project, rec, state)

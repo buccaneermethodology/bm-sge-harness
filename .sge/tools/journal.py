@@ -1091,6 +1091,8 @@ def pages(record, state, final=None):
                 for sid, reason in final["history_notes"].items():
                     end.append("- " + md(sid) + " · " + md(reason))
             end += closeout.handover(state, final)
+    if final and (record.get("assessment_binding") == 1 or final.get("assessment_binding") == 1):
+        end += ["", "收尾原件 SHA-256：" + digest(encoded(final))]
     if expanded:
         if view:
             intro[0] = f"# {record['id']} · 原目标 {clean(record['goal'])}"

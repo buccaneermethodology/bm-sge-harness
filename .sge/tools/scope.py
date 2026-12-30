@@ -956,6 +956,21 @@ def attach(dest,rec,state):
     return state
 
 
+def inline_review_required(rec, state):
+    """实时核对历史简化输入。复用此判断不需要递归重建其他任务的候选。"""
+    old = rec.get("verification", {}).get("display_scope", 1) in (1, 2, 3, 4)
+    reg = rec.get("registration", {})
+    row = reg.get("row", [])
+    extra = row[7].removeprefix("范围 ").split(" · 依赖 ", 1) if len(row) == 8 else []
+    review = old and signal(rec["goal"], rec["plan"]["source"], *rec["plan"]["criteria"],
+                            reg.get("source"), *extra)
+    review = review or any(
+        e["kind"] == "amend" and e["verification"].get("display_scope", 1) in (1, 2, 3, 4)
+        and not _amended_scope(e) and signal(e.get("accept"), e["source"], e.get("original"))
+        for e in state["events"])
+    return review
+
+
 def live(root,dest,rec,state):
     if "boundary" not in state:
         return dict(mode="unknown",reason="历史记录缺少分项依据",can_finish=False,may_publish=False)
@@ -965,17 +980,7 @@ def live(root,dest,rec,state):
     # 当前动作需补验旧版可能遗漏的独立义务。仅改变实时判断，
     # 不重算旧时页面、原报告或已封存的完成记录。
     if doc.get("inline"):
-        old = rec.get("verification", {}).get("display_scope", 1) in (1, 2, 3, 4)
-        reg = rec.get("registration", {})
-        row = reg.get("row", [])
-        extra = row[7].removeprefix("范围 ").split(" · 依赖 ", 1) if len(row) == 8 else []
-        review = old and signal(rec["goal"], rec["plan"]["source"], *rec["plan"]["criteria"],
-                                reg.get("source"), *extra)
-        review = review or any(
-            e["kind"] == "amend" and e["verification"].get("display_scope", 1) in (1, 2, 3, 4)
-            and not _amended_scope(e) and signal(e.get("accept"), e["source"], e.get("original"))
-            for e in state["events"])
-        if review:
+        if inline_review_required(rec, state):
             b["local"] = "partial" if b["local_passed"] else "unknown"
             b["can_finish"] = False
             b["blockers"].append("display_scope_review")

@@ -95,6 +95,59 @@ RELEASES = {'1b8e33aaa18e7343d252d0919399c178896d366629d58f9e075ff2681ac49605': 
 PREVIOUS = "5ab554840f78aae95657c66570879483308d621f8be6f2405976468cb789febd"
 
 
+# 旧发行版未另存报告摘要，按对应发行件的输出格式精确核对历史原件。
+# 只认规则和运行工具双重身份，不用旧判断放行当前任务。
+_AUTHORITY_FORMAT = {
+    ("dc5c852afbaa83b43d6e84ba5525949ca58faf7ee792893ad28ca14451580f0d",
+     "f0715003c80b31554641bd9cd5b648abb3070cf55779f4477a29d728fc3ceb3a"),
+    ("9beacd78e8624a9f959a6f62f0e38d377be35995e5a060b78c21c1d669443bd8", PREVIOUS),
+    (PATCH_RULES, PATCH_VERIFIER),
+    ("522400ddb09ab737c7035c533bfc4c397bb4bc3d9f563e4f13e5c5a8c014df2b",
+     "94a2b986d05f7bb21d085dd2fe8cc8ea8681f4401ff443e3d30447c0227166de"),
+    ("49d24b24844056320800d9ccb9c2ccaf57c47ecd121829a6c282040b813269a7",
+     "e92a3f25c50353d5104a3701d6fc7709edb4a5288192456c421d3a9a8b6ce14f"),
+}
+
+
+def original_projection(record, final, current, state):
+    """只生成用于原件核验的投影。当前安全、审查和证据检查在调用前完成。"""
+    from . import orchestration
+    report = current.get("assessment", {})
+    previous_report = final.get("assessment", {})
+    if not report:
+        return current
+    if any(e.get("result_only") for e in state.get("events", [])) and pin(report) == pin(previous_report):
+        # 旧版开工、取消证明服务后才记录外发结果的任务，收尾时已使用新语义。
+        return current
+    if record.get("assessment_binding") == 1 or final.get("assessment_binding") == 1:
+        # 新开工的任务另在收尾页绑定完整原件。仅跨工具版本允许派生判断变化。
+        from pathlib import Path
+        closing_tool = final.get("closing_verifier", record.get("verifier"))
+        if pin(report) == pin(previous_report) or closing_tool == verifier(Path(__file__).resolve().parents[2]):
+            return current
+        derived = {"checks", "gates", "required_checks_pending", "can_implement", "can_finalize",
+                   "policy", "review", "independent_review", "facts"}
+        original = {**report}
+        for key in derived.intersection(previous_report).intersection(report):
+            original[key] = previous_report[key]
+        reason = "工具升级后按现行规则重算判断，收尾页摘要保留旧原件。"
+    elif (record.get("rules"), record.get("verifier")) in _AUTHORITY_FORMAT:
+        checks = list(report["checks"])
+        authority = [i for i, item in enumerate(checks)
+                     if item["id"] == "authority" and "module" not in item]
+        if len(authority) != 1 or not report["facts"].get("external"):
+            return current
+        checks[authority[0]] = orchestration.check("authority", "unknown",
+            "按对象、期限、预算、撤回及线程核对", ["external"], "临近动作复核真实原件")
+        original = dict(report, checks=checks)
+        reason = "旧工具将外发授权记为未知，现行工具由执行者核实真实操作范围。旧结论不授予权限。"
+    else:
+        return current
+    state["semantic_changes"] = dict(reason=reason, fields=sorted(
+        key for key in report if pin(report[key]) != pin(original[key])), may_publish=False)
+    return dict(current, assessment=original, independent_review=original["independent_review"])
+
+
 def previous(record, host):
     if record["rules"] == PATCH_RULES and record.get("verifier") != PATCH_VERIFIER:
         return False
@@ -122,10 +175,11 @@ def verify(root, source, skills, config, rows, sid, host, upgrades, state, final
     from . import lifecycle
     candidate = final["candidate"]
     old = sid in host.get("history", {}) or not current_tool(root, source, record)
+    comparison = ({"semantic_changes": state["semantic_changes"]} if "semantic_changes" in state else {})
     if old and not in_range:
-        return dict(history="recorded", historical_rules=record["rules"], current="not_reverified",
+        return dict(**comparison, history="recorded", historical_rules=record["rules"], current="not_reverified",
                     historical_version=RELEASES.get(record["rules"],"unknown"), successors=[], owned=[],
-                    reason="旧版已关单，未按新版重验。原交付不能作为本次变更依据。", may_publish=False)
+                    reason="旧版已关单，已按当前工具回读原件，未重做业务验收。原交付不能作为本次变更依据。", may_publish=False)
     if "boundary" in state and not scope.current_scope(record,state["events"]).get("inline"):
         b = scope.live(root,dest,record,state)
         require(b["can_finish"],"current_scope_invalid: "+sid)
@@ -142,6 +196,85 @@ def verify(root, source, skills, config, rows, sid, host, upgrades, state, final
             successors.append(path)
         else:
             owned.append(path)
-    return dict(history="verified", historical_rules=record["rules"], current="changed_since_completion" if successors else "clear",
+    return dict(**comparison, history="verified", historical_rules=record["rules"], current="changed_since_completion" if successors else "clear",
                 historical_version=RELEASES.get(record["rules"],"unknown") if old else "current",
                 successors=successors, owned=owned, may_publish=False)
+
+
+def attributed(root, record, actual):
+    """只分出另一项已核验的独立增量。没有完整证明时保留本项原差异。"""
+    from . import lifecycle
+    start = record.get("verification", {})
+    legacy = "legacy_start" in record
+    if not start and not legacy and "plan" not in record:
+        return {}
+    before = record["baseline"]
+    if not before.get("head"):
+        return {}
+    lines = safe(root, changes.SESSION).read_text().splitlines()
+    owners, ambiguous = {}, set()
+    for _, row in board.table(lines, 8, "S"):
+        sid = row[0]
+        if sid == record["id"] or row[3] != "done":
+            continue
+        try:
+            folder = board.batch(root, sid)
+            path = safe(folder, "completion.json")
+            if not path.is_file():
+                continue
+            candidate = load(path)["candidate"]
+            if not candidate or not candidate.keys() <= actual.keys():
+                continue
+            if any(actual[p] != v for p,v in candidate.items()):
+                continue
+            dest, peer = lifecycle.record_for(root, sid, row)
+            if dest != folder or peer.get("contract") or peer.get("controls"):
+                continue
+            stamp = peer["verification"]
+            if start and scope.instant(stamp["at"]) <= scope.instant(start["at"]):
+                continue
+            if not start and int(sid[2:]) <= int(record["id"][2:]):
+                continue
+            if start and stamp["candidate"]["tree_id"] != start["candidate"]["tree_id"]:
+                continue
+            base = peer["baseline"]
+            # 另一项开始前若此路径已有本任务的改动，不能一并扣掉。
+            if any((p in base["existing"],base["existing"].get(p)) !=
+                   (p in before["existing"],before["existing"].get(p)) for p in candidate):
+                continue
+            if base["head"] != before["head"]:
+                changes.git(root,"merge-base","--is-ancestor",before["head"],base["head"])
+                changes.git(root,"merge-base","--is-ancestor",base["head"],"HEAD")
+                if changes.names(changes.git(root,"diff","--name-only","--no-renames","-z",
+                                             before["head"],base["head"],"--")) & candidate.keys():
+                    continue
+            if record.get("scope") and any(lifecycle.subject(p,record["scope"]) for p in candidate):
+                continue
+            state, final = lifecycle.verify_pages(dest, peer, row)
+            if state["pending"] or final["candidate"] != candidate:
+                continue
+            if (not scope.current_scope(peer,state["events"]).get("inline")
+                    or scope.inline_review_required(peer, state) or (folder/"scope.json").exists()):
+                continue
+            # 已提交的凭据不允许被工作区中重写的另一套凭据取代。
+            rel = path.relative_to(root).as_posix()
+            if changes.git(root,"ls-tree","-z","HEAD","--",":(literal)"+rel):
+                if changes.git(root,"diff","--name-only","-z","HEAD","--",
+                               ":(literal)"+folder.relative_to(root).as_posix()):
+                    continue
+            config = load(safe(root,".sge/project.json"))
+            journal.validate_targets(root,dest,peer,state,historical=True)
+            lifecycle.limits(root,config,peer,candidate,final["kb"],state,historical=True)
+            if any(changes.protected(p) or lifecycle.subject(p,config["high_risk_paths"])
+                   for p in candidate) and not final.get("independent_review"):
+                continue
+            # 真实文件、可执行位和删除都须匹配；不能用已提交的旧内容覆盖现场。
+            if any(changes.identity(root,p) != value for p,value in candidate.items()):
+                continue
+            for p in candidate:
+                if p in owners:
+                    ambiguous.add(p)
+                owners[p] = sid
+        except (ValueError, OSError, KeyError, TypeError, IndexError, AttributeError):
+            continue
+    return {p:sid for p,sid in owners.items() if p not in ambiguous}

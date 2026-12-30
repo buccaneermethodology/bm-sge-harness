@@ -161,18 +161,18 @@ def light_edit(root, path, ref):
     return bool(lines) and len(lines) <= 8 and sum(map(len, lines)) <= 1024 and b"```" not in patch
 
 
-def task_delta(root, record):
-    """升级已经独立提交时，保留原产品起点，不把已提交的工具迁移认领为旧任务成果。"""
+def task_delta(root, record, *, ownership=None):
+    """始终从原基线开始。旧 upgrade_head 也不能单凭目录名取得豁免。"""
     original = delta(root, record["baseline"])
-    boundary = record.get("upgrade_head")
-    if not boundary:
+    if record.get("upgrade_head"):
+        require("legacy_start" in record, "unexpected_upgrade_boundary")
+        for left, right in ((record["baseline"]["head"], record["upgrade_head"]),
+                            (record["upgrade_head"], "HEAD")):
+            git(root, "merge-base", "--is-ancestor", left, right)
+    if not original or not record.get("id") or not (root/SESSION).is_file():
         return original
-    require("legacy_start" in record, "unexpected_upgrade_boundary")
-    git(root, "merge-base", "--is-ancestor", record["baseline"]["head"], boundary)
-    git(root, "merge-base", "--is-ancestor", boundary, "HEAD")
-    current = paths(root, boundary)
-    from .adoption import DOCS, FIXED, LAUNCHER
-    return {
-        p: val for p, val in original.items()
-        if p in current or not (p.startswith(".sge/") or p in DOCS | FIXED | {LAUNCHER})
-    }
+    from .history import attributed
+    others = attributed(root, record, original)
+    if ownership is not None:
+        ownership.update(others)
+    return {p:v for p,v in original.items() if p not in others}
