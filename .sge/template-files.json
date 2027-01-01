@@ -159,6 +159,7 @@
   ".sge/template-sha256.json",
   ".sge/tests/test_adoption.py",
   ".sge/tests/test_app_update.py",
+  ".sge/tests/test_auxiliary.py",
   ".sge/tests/test_candidate_audit.py",
   ".sge/tests/test_closeout.py",
   ".sge/tests/test_closeout_order.py",

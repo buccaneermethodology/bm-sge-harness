@@ -256,7 +256,13 @@ def skill_delivery(record, state, skills, identities, final=None):
     sources = {name: identities[name] for name in actions}
     work = sorted(set(route["work"]) | {k for k, name in routing.SPECIALISTS.items() if name in actions})
     current = dict(route, skills=list(actions), skill_sources=sources, work=work)
-    return dict(actions=actions, entries=routing.entries(current, skills), skill_sources=sources,
+    extra = {}
+    if route.get("auxiliary_skills"):
+        extra["auxiliary_skills"] = route["auxiliary_skills"]
+        extra["auxiliary_uses"] = [dict(e["auxiliary_use"], item=e["item"], outcome=e["outcome"],
+                                        evidence=e["evidence"], evidence_sha256=e["sha256"])
+                                   for e in state["events"] if "auxiliary_use" in e]
+    return dict(**extra, actions=actions, entries=routing.entries(current, skills), skill_sources=sources,
                 clauses=orchestration.clauses(current, skills))
 
 
@@ -571,6 +577,9 @@ def active(project, source, skills, config, args, identities):
     if "extraction" in route:
         from . import portability
         portability.extraction(project, rec["goal"], route["extraction"])
+    for name, identity in getattr(args, "auxiliary", {}).items():
+        require(name in route.get("auxiliary_skills", {}), "未选择该辅助技能：" + name)
+        require(route["auxiliary_skills"][name] == identity, "辅助技能已变化，请核对原版本：" + name)
     recorded = route.get("skill_sources", {})
     requested = {k for k, v in recorded.items() if v["source"] == "global"}
     require(requested == set(args.global_skill),

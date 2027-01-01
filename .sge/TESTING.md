@@ -70,3 +70,7 @@ python3 -IB .sge/sge.py integration-preview --project . --path tests/new_test.ts
 ```
 
 使用 process-check --id S-001 回查。输入按 JSON 类型和值比较，忽略对象键顺序。单份超过 4 MiB 的复验材料不解析。未解的原例需要另行核对，命令不改变关单权限。
+
+## 外部辅助技能的观察范围
+
+选择外部辅助技能时，开工、恢复和阶段检查的 `testing_hint.auxiliary` 列出选择、执行者报告使用及尚未报告的名称。独立检查时核对委托、使用记录、证据和具体产物。未报告不能推定未使用，登记不能推定实际调用或业务效果。两者默认标记 unknown，均不计入项目内置技能覆盖率。

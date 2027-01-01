@@ -209,6 +209,11 @@ def parser():
             metavar="NAME",
             help="use only this explicitly requested skill from the trusted global directory for this task",
         )
+    for name in ("route", "start", "resume"):
+        cmds.choices[name].add_argument("--auxiliary-skill", action="append", default=[], metavar="NAME",
+                                        help="用户指定的全局辅助技能，只核对身份，不替换内置技能")
+    for field in ("used-skill", "skill-stage", "skill-purpose", "skill-effect"):
+        cmds.choices["record"].add_argument("--" + field, action="append")
     return app
 
 
@@ -276,6 +281,18 @@ def main(args):
                     and not (project / dest).is_symlink(), "receipt_requires_task_directory")
             args.receipt_out = project / dest
         answer = governance_testing.plan(SOURCE, args, view)
+        if args.task:
+            import re
+            require(re.fullmatch(r"S-[0-9]{3,}", args.task), "invalid_task_id")
+            task_dir = board.batch(project, args.task)
+            start = safe(task_dir, "start.json")
+            if start.is_file():
+                rec = load(start)
+                selected = rec.get("route", {}).get("auxiliary_skills")
+                if selected:
+                    state = journal.read(task_dir, rec)
+                    answer["auxiliary"] = skills.usage_hint(selected, [
+                        e["auxiliary_use"] for e in state["events"] if "auxiliary_use" in e])
         if args.receipt_out:
             answer["receipt"]["path"] = str(dest)
         return answer
@@ -348,6 +365,9 @@ def main(args):
                 catalog_sha256=plan["catalog_sha256"],
                 next="选例不证明遵守。需留证时使用 testing --facts " + " ".join(facts) +
                      " --task <当前编号> --at " + cmd + " --receipt-out Dashboard/Artifacts/Goal-<当前编号>/testing-<时点>.json，验收前用 testing-receipt-check 复核。")
+            if result.get("auxiliary_skills"):
+                result["testing_hint"]["auxiliary"] = skills.usage_hint(
+                    result["auxiliary_skills"], result.get("auxiliary_uses", []))
             if cmd == "gate":
                 result["testing_hint"]["integration"] = "新增测试须用 integration-preview 核对路径、配置、导入和回放命令，另核实际运行与类型检查。"
         except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError):
@@ -369,6 +389,9 @@ def dispatch(args, project, config, mode):
         extras=config["optional_skills"] + getattr(args, "extra", []),
     )
     overrides = getattr(args, "global_skill", [])
+    automatic, additions = skills.direct_skills(args.goal) if cmd in ("route", "start") else ([], [])
+    inferred = [name for name in automatic if name not in overrides]
+    overrides.extend(inferred)
     require(review_cards.NAME not in overrides, "review_requires_project_lock")
     if overrides:
         require(
@@ -376,6 +399,29 @@ def dispatch(args, project, config, mode):
             "global_override_requires_local_task",
         )
     shared, identities = skills.select(SOURCE, shared, overrides)
+    if inferred:
+        pins = skills._read_lock(SOURCE)
+        for name in inferred:
+            require(identities[name]["tree_sha256"] == pins[name]["tree_sha256"],
+                    "全局技能与项目锁版本不同，请核实后显式指定 --global-skill " + name)
+    requested_aux = getattr(args, "auxiliary_skill", [])
+    requested_aux.extend(name for name in additions if name not in requested_aux)
+    if cmd == "record":
+        for field in ("used_skill", "skill_stage", "skill_purpose", "skill_effect"):
+            values = getattr(args, field)
+            if values:
+                require(len(values) == 1, "每条记录只能声明一次辅助技能及其使用信息")
+                setattr(args, field, values[0])
+    used = getattr(args, "used_skill", None)
+    if cmd == "record":
+        if used is not None or any(v is not None for v in (args.skill_stage,args.skill_purpose,args.skill_effect)):
+            require(used and args.skill_stage and args.skill_purpose, "请同时指明辅助技能、阶段和用途")
+            requested_aux = [used]
+    if requested_aux:
+        require(project == SOURCE and os.getenv("CI", "").lower() != "true",
+                "auxiliary_requires_local_task")
+        args.auxiliary = skills.auxiliary_identities(SOURCE, requested_aux)
+
     if cmd == "evaluation-example":
         from tools import portability
         portability.verify(SOURCE, "install")
@@ -469,6 +515,10 @@ def dispatch(args, project, config, mode):
         review_cards.choose(project, SOURCE, shared, result, args)
         require(set(overrides) <= set(result["skills"]), "unused_global_skill")
         result["skill_sources"] = {name: identities[name] for name in result["skills"]}
+        if requested_aux:
+            result["auxiliary_skills"] = args.auxiliary
+        if automatic or additions:
+            result["goal_skill_selection"] = dict(global_skills=automatic, auxiliary=additions)
         result["clauses"] = orchestration.clauses(result, shared)
         if cmd == "route":
             return dict(result, entries=routing.entries(result, shared))

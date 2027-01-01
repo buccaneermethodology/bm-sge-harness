@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import scope as trace_scope, fact_review
+from . import skills as skill_catalog
 from . import github_delivery, action_proof, amendment, orchestration, board, inventory, routing, changes, cleanup_classification
 from .common import digest, encoded, load, require, safe, unique, write
 
@@ -165,6 +166,9 @@ def result_reference(dest, target):
 
 def apply(dest, record, items, event, root=None):
     kind = event["kind"]
+    if "auxiliary_use" in event:
+        require(kind == "record" and event["auxiliary_use"] is not None, "invalid_auxiliary_event")
+        skill_catalog.validate_auxiliary(record["route"].get("auxiliary_skills", {}),event["auxiliary_use"])
     if "result_only" in event:
         require(event["result_only"] is True and kind == "record" and event["outcome"] == "passed"
                 and items.get(event["item"], {}).get("external") and action_proof.KEY not in event,
@@ -305,6 +309,7 @@ def apply(dest, record, items, event, root=None):
 
 
 def read(dest, record, *, final=False, origins=None):
+    skill_catalog.validate_auxiliary(record["route"].get("auxiliary_skills", {}))
     items = scope(record)
     if origins is not None:
         record_origins(origins, items, {}, 0, {"kind": "start"})
@@ -368,6 +373,11 @@ def append(root, dest, record, args, state):
         event["payload"] = payload
         event["verified"] = local_review(record, event)
     if args.command == "record":
+        if getattr(args,"used_skill",None):
+            name = args.used_skill
+            event["auxiliary_use"] = dict(name=name, stage=args.skill_stage, purpose=args.skill_purpose,
+                                          effect=args.skill_effect if args.skill_effect is not None else "未评估",
+                                          tree_sha256=args.auxiliary[name]["tree_sha256"])
         event["sha256"] = evidence(dest, args.evidence)
         if getattr(args, "fact", False):
             require(args.item in state["items"] and fact_review.ITEM.fullmatch(record["id"]+"/"+args.item),
@@ -826,7 +836,7 @@ def pages(record, state, final=None):
     plan = record["plan"]
     events, items = state["events"], state["items"]
     view = display(record, state, state["boundary"]) if current_pages(record, state) else None
-    expanded = (view is not None or record["route"]["high"] or record["route"]["external"] or plan["stage"] or "legacy_start" in record or len(items) > 1 or plan["predecessor"]
+    expanded = (view is not None or record["route"].get("auxiliary_skills") or record["route"]["high"] or record["route"]["external"] or plan["stage"] or "legacy_start" in record or len(items) > 1 or plan["predecessor"]
                 or any(e["kind"] != "record" or e["outcome"] != "passed" for e in events))
     intro = [f"# {record['id']} · {clean(record['goal'])}", "",
              f"主线 {clean(record['track'])} · 阶段 {clean(plan['stage'] or '单项任务')} · "
@@ -1091,6 +1101,19 @@ def pages(record, state, final=None):
                 for sid, reason in final["history_notes"].items():
                     end.append("- " + md(sid) + " · " + md(reason))
             end += closeout.handover(state, final)
+    selected = record["route"].get("auxiliary_skills", {})
+    if selected:
+        end += ["", "## 外部辅助技能", "", "来源为用户指定的全局技能。使用与效果由执行者报告，文件摘要仅用于核对身份和证据。"]
+        for name, meta in selected.items():
+            end += ["", f"### {name} · {meta['version']}", "", f"目录摘要 `{meta['tree_sha256']}`"]
+            uses = [e for e in events if e.get("auxiliary_use", {}).get("name") == name]
+            if not uses:
+                end += ["", "已选择，尚无使用记录。"]
+            for e in uses:
+                u = e["auxiliary_use"]
+                end += ["", f"- {md(e['item'])} · {md(u['stage'])} · {md(u['purpose'])}",
+                        f"  - 报告效果：{md(u['effect'])}。本次验收记录：{OUTCOME[e['outcome']]}。",
+                        f"  - 证据：{md(e['evidence'])}，摘要 `{e['sha256']}`"]
     if final and (record.get("assessment_binding") == 1 or final.get("assessment_binding") == 1):
         end += ["", "收尾原件 SHA-256：" + digest(encoded(final))]
     if expanded:

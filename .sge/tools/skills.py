@@ -334,3 +334,103 @@ def script_path(resolved: dict[str, Path], name: str, filename: str) -> Path:
         except (ImportError, ValueError) as exc:
             raise ValueError(f"{filename} 需要 jsonschema==4.26.0") from exc
     return path
+
+
+# 外部辅助项不参与项目技能解析、路由或脚本执行。任务回放只读已保存的身份。
+_AUX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_AUX_VERSION = re.compile(r"v?[0-9]+(?:[.][0-9]+){1,3}(?:[-+][A-Za-z0-9.-]+)?")
+
+
+def auxiliary_identities(root, names):
+    if len(names) != len(set(names)):
+        raise ValueError("重复的辅助技能")
+    base = Path(os.getenv("AGENT_SKILLS_ROOT", "~/.codex/skills")).expanduser()
+    if not base.is_absolute() or ".." in base.parts:
+        raise ValueError("辅助技能需要可信的全局绝对目录")
+    result = {}
+    for name in names:
+        if not _AUX_NAME.fullmatch(name) or len(name) > 64 or name in BUNDLED:
+            raise ValueError("辅助技能名称无效或与内置技能重名")
+        folder = base / name
+        if (not _exists(folder) or folder.resolve().is_relative_to(root.resolve())
+                or root.resolve().is_relative_to(folder.resolve())):
+            raise ValueError("辅助技能缺失或与项目目录重叠：" + name)
+        identity = tree_hash(folder)
+        # 支持明确的顶层标量名称。说明正文中的连续横线不是元数据边界。
+        content = (folder / "SKILL.md").read_text(encoding="utf-8-sig")
+        header = re.split(r"^---[ \t]*$", content, maxsplit=2, flags=re.M)
+        if len(header) != 3 or header[0].strip() or not header[2].strip():
+            raise ValueError("辅助技能入口或名称不符：" + name)
+        keys = re.findall(r"""^[ \t]*(?:name|"name"|'name')[ \t]*:(.*)$""", header[1], re.M)
+        if (len(keys) != 1 or keys[0].strip() not in (name, f'"{name}"', f"'{name}'")
+                or not re.search(r"""^(?:name|"name"|'name')[ \t]*:""", header[1], re.M)):
+            raise ValueError("辅助技能入口或名称不符：" + name)
+        path = folder / "VERSION"
+        version = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+        result[name] = dict(source="global_auxiliary", version=version if _AUX_VERSION.fullmatch(version)
+                            else "unknown", tree_sha256=identity)
+    return result
+
+
+def validate_auxiliary(selected, use=None):
+    """历史任务不查本机目录。身份不构成授权或效果证明。"""
+    if not isinstance(selected, dict):
+        raise ValueError("辅助技能清单无效")
+    for name, meta in selected.items():
+        if not (_AUX_NAME.fullmatch(name) and len(name) <= 64 and name not in BUNDLED
+                and isinstance(meta, dict) and set(meta) == {"source", "version", "tree_sha256"}
+                and meta["source"] == "global_auxiliary"
+                and (meta["version"] == "unknown" or _AUX_VERSION.fullmatch(meta["version"]))
+                and re.fullmatch("[a-f0-9]{64}", meta["tree_sha256"])):
+            raise ValueError("辅助技能身份无效")
+    if use is not None and not (
+        isinstance(use, dict) and set(use) == {"name", "stage", "purpose", "effect", "tree_sha256"}
+        and use["name"] in selected and use["tree_sha256"] == selected[use["name"]]["tree_sha256"]
+        and all(isinstance(use[k], str) and use[k].strip() for k in ("stage", "purpose", "effect"))
+    ):
+        raise ValueError("辅助技能使用记录与所选身份不符")
+
+
+# 只接受本轮目标句首的直接指令。不得把任务历史、例句或产物转成加载指令。
+_DIRECT = re.compile(
+    r"^(?:请(?:你)?|麻烦你|please\s+)?\s*(?:本次(?:任务)?|这次(?:任务)?)?\s*(?:帮我)?\s*(?:使用|采用|调用|用|use\s+)\s*"
+    r"(?P<global>(?:仓外的?)?全局(?:安装的|的)?|global\s+)?\s*(?P<label>技能|skill\s+)?\s*"
+    r"(?P<names>[`$]?[a-z][a-z0-9-]*`?(?:\s*(?:和|、|以及|与)\s*[`$]?[a-z][a-z0-9-]*`?)*)"
+    r"(?![a-z0-9_./\\-])", re.I | re.ASCII)
+
+
+def direct_skills(goal):
+    """仅匹配明确技能标识，普通工具名称需带技能标记。"""
+    text = goal.strip()
+    match = _DIRECT.match(text)
+    if not match:
+        return [], []
+    suffix = text[match.end():].lstrip()
+    # 否定必须作用于技能选择。禁止外发、不要泄露等约束仍须保留。
+    if re.search(r"[?？]|(?:吗|么|呢)\s*[。！!]*$|取消|改用|不用|别用|如果|换成|改成|暂缓|撤销|"
+                 r"(?:不要|无需|不必|禁止|请勿|不再|不建议|不允许|不需要|不)\s*(?:再|继续)?(?:使用|调用|采用|用|加载|启用)",
+                 suffix):
+        return [], []
+    if re.match(r"(?:(?:这个)?技能|skill)?\s*(?:的|例子|示例|用法|含义|意思|区别|是什么|这句话|只是|还是|或|是否|会不会|能否|和其他|与其他)", suffix, re.I):
+        return [], []
+    explicit = match["label"] or re.match(r"(?:这个\s*)?(?:技能|skill\b)", suffix, re.I | re.ASCII)
+    overrides, auxiliary = [], []
+    for token in re.split(r"\s*(?:和|、|以及|与)\s*", match["names"]):
+        name = token.strip("$`").lower()
+        if name in BUNDLED:
+            if match["global"] and name not in overrides:
+                overrides.append(name)
+        elif (explicit or token.startswith("$") or name.startswith("bm-")
+              or (match["global"] and "-" in name)) and name not in auxiliary:
+            auxiliary.append(name)
+    return overrides, auxiliary
+
+
+def usage_hint(selected, uses):
+    reported = sorted({row["name"] for row in uses})
+    missing = sorted(set(selected) - set(reported))
+    return dict(selected=sorted(selected), reported=reported, unreported=missing,
+                invocation="unknown", effectiveness="unknown",
+                next=("尚无使用记录：" + "、".join(missing) +
+                      "。核对是否遗漏，实际使用后用 record --used-skill 补记阶段、用途和证据。"
+                      if missing else "核对记录和产物，使用报告不证明实际调用或效果。"))

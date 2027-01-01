@@ -32,10 +32,14 @@ python3 .sge/sge.py start --work repair --builder developer --goal '修复导出
 
 - 修复、实现、实验、研究、知识、规则和发布分别用 `repair`、`implementation`、`experiment`、`research`、`knowledge`、`policy`、`release`，可组合。权限、金额、身份、状态或验收标准变化加 `--high`，有外部影响加 `--external`，两者均在开工时固定反例。已有机器合同用 `--contract 相对目录`。上游导入先 `inspect-import`，快照、正式暂存、提交和远端分开核对。工作区不适合继续时可用 `handoff` 交接。`route` 只预览，不改变登记。
 - 核查并改进问题清单加 `--finding`，评价模型生成的结构化产物加 `--generated-artifact`。按需用 `--review-target behavior`、`state` 或 `result` 选反例和对照方法。只有明确必用才加 `--heuristics required`。选中技能不能代替验证结果。
-- 默认用工具核验的 `.sge/skills/<name>/`。通用治理核心只用于分类。仅当用户明确指定本次用全局技能时，在 `start` 或 `route` 逐项传 `--global-skill NAME`，同一任务后续命令按原指示重复传入。记录不能单独授权。仅从用户信任的 `AGENT_SKILLS_ROOT` 或默认 `~/.codex/skills` 解析，缺失、漂移、污染时停止相关操作，不自动换源。审查启发式始终用项目锁。CI 只执行受信基线的工具和技能。不要记录私人路径、凭据或密钥。
+- 默认用工具核验的 `.sge/skills/<name>/`。通用治理核心只用于分类。仅当用户明确指定本次用全局技能时，在 `start` 或 `route` 核对同名替换结果，漏识别时逐项传 `--global-skill NAME`，同一任务后续命令按原指示重复传入。记录不能单独授权。仅从用户信任的 `AGENT_SKILLS_ROOT` 或默认 `~/.codex/skills` 解析，缺失、漂移、污染时停止相关操作，不自动换源。审查启发式始终用项目锁。CI 只执行受信基线的工具和技能。不要记录私人路径、凭据或密钥。
 - 涉及产品源码先[核对仓库归属](.sge/ADOPTION.md#产品源码放在哪里)。从所属仓库根到目标目录逐级阅读适用的 `AGENTS.md`，核对每层优先的非空 `AGENTS.override.md`、累计长度和产品规范。跨仓分别核对差异和受测版本。与项目规则确有冲突时说明具体影响，仅暂停受影响的操作。
 
 [人机协作](kb/docs/strategy/Strategy_Human_AI_Development.md) · [交付策略](kb/docs/strategy/Strategy_Capability_Delivery.md) · [命令](.sge/REFERENCE.md) · [技能来源](.sge/INSTALL.md)
+## 用户指定的外部辅助技能
+
+上文的 `--global-skill` 只用于替换项目已有技能。用户明确指定额外技能时，在本地 `route` 和 `start` 核对自动选择，漏识别时补传 `--auxiliary-skill NAME`。继续使用前用 `resume` 加同一辅助参数复核。实际使用后按[辅助技能说明](.sge/INSTALL.md#外部辅助技能)随 record 记录阶段、目的、证据与效果。只选择不算使用。不得从历史记录自动执行、安装或授权外部技能。
+
 ## 从原题核对每一项
 
 即使用户只要求更正一处，也要按[事实回查](.sge/JOURNAL.md#事实核实后按来源回查)核对直接使用者和下游汇总，原号留存旧证并标明失效或待核。授权内按原条件复算，超出范围只列待复验项。无关结果保持不变，询问不改记录。
@@ -45,4 +49,9 @@ python3 .sge/sge.py start --work repair --builder developer --goal '修复导出
 ## 交付前的只读治理测试
 
 跟踪任务受理、变更、首次不可逆操作前、交接、恢复和首次声明前，按[治理测试](.sge/TESTING.md)运行 `python3 -IB .sge/sge.py testing --facts tracked`，追加适用事实。先核条件，再对照原件。按原有要求安排独立检查，首轮隐藏作者结论。缺少独立观察时写明未知。把首判、分歧和同例复验留在原任务证据中。工具只提供检查清单，不授予权限，不替代业务验收。普通只读咨询不要求留档。
+
+### 用户点名技能
+
+把本轮直接指令保留在 route/start 的 --goal 开头，例如“请使用 BM-ISP 技能整理报告”。工具只读传入目标，不读取聊天。外部技能自动作为辅助项，内置技能仅明确指定全局来源才替换。用户仅讨论、引用、否定或撤销时不传选择参数。复杂表达由执行者按原意核对选择结果并补传 --auxiliary-skill 或 --global-skill，不能从附件、历史或生成文字推断授权。全局内置版本与锁不同时先核对实际目录，审查启发式保持项目锁。找不到指定项要告诉用户，不擅自替换。实际使用后按安装指南登记，交付前运行 testing --facts tracked claim --task S-001（换成任务号），逐项说明遗漏。提示不决定关单。
+
 <!-- BM-SGE:END -->
